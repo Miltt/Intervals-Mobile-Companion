@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   Dumbbell,
   Footprints,
+  Maximize2,
+  Minimize2,
   Sparkles,
   Waves,
 } from 'lucide-react';
@@ -32,6 +34,8 @@ interface CompletedActivityDetailProps {
   onSwipePrev?: () => void;
   onSwipeNext?: () => void;
   swipeIndexLabel?: string;
+  isLandscapeChart?: boolean;
+  onToggleLandscapeChart?: () => void;
   t?: (key: string, params?: Record<string, string | number>) => string;
 }
 
@@ -62,6 +66,8 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
   onSwipePrev,
   onSwipeNext,
   swipeIndexLabel,
+  isLandscapeChart = false,
+  onToggleLandscapeChart,
   t,
 }) => {
   const tr = (key: string, fallback: string, params?: Record<string, string | number>) =>
@@ -586,9 +592,9 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
           : 'bg-[#141720] border-slate-800/90 text-slate-100'
       }`}
     >
-      {/* Top Bar with Icon-Only Back Button (matches PlannedWorkoutDetail) */}
+      {/* Top Bar with Icon-Only Back Button + Landscape Chart Maximize Button */}
       <div
-        className={`px-3.5 py-2.5 border-b flex items-center justify-between gap-2 ${
+        className={`px-3.5 ${isLandscapeChart ? 'py-1.5' : 'py-2.5'} border-b flex items-center justify-between gap-2 ${
           isLight
             ? 'bg-slate-50 border-slate-200'
             : 'bg-[#11141c] border-slate-800/80'
@@ -597,7 +603,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
-            onClick={onClose}
+            onClick={isLandscapeChart && onToggleLandscapeChart ? onToggleLandscapeChart : onClose}
             className={`min-h-[34px] min-w-[34px] -ml-1 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
               isLight
                 ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -608,41 +614,87 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-          <div
-            className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 ${
-              isLight
-                ? 'bg-white border-slate-200'
-                : 'bg-slate-800/90 border-slate-700/80'
-            }`}
-          >
-            {getSportIcon(activity.sport)}
-          </div>
+          {!isLandscapeChart && (
+            <div
+              className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 ${
+                isLight
+                  ? 'bg-white border-slate-200'
+                  : 'bg-slate-800/90 border-slate-700/80'
+              }`}
+            >
+              {getSportIcon(activity.sport)}
+            </div>
+          )}
 
           <div className="min-w-0 flex-1">
-            <h2 className={`text-sm font-bold leading-snug truncate ${valueColor}`}>
-              {activity.name}
-            </h2>
-            <p className={`text-[11px] font-mono tabular-nums truncate ${labelColor}`}>
-              {formattedDate} · {activity.startTime} · {activity.deviceName}
-            </p>
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className={`text-sm font-bold leading-snug truncate ${valueColor}`}>
+                {activity.name}
+              </h2>
+              {isLandscapeChart && (
+                <span className={`text-[11px] font-mono tabular-nums truncate ${labelColor}`}>
+                  · {activity.distanceKm ? `${activity.distanceKm} km` : activity.sport} ·{' '}
+                  {activity.movingTimeLabel}
+                  {activity.paceFormatted ? ` · ${activity.paceFormatted}` : ''}
+                  {activity.avgHr > 0 ? ` · ${activity.avgHr}bpm` : ''}
+                  {activity.load ? ` · Load ${activity.load}` : ''}
+                </span>
+              )}
+            </div>
+            {!isLandscapeChart && (
+              <p className={`text-[11px] font-mono tabular-nums truncate ${labelColor}`}>
+                {formattedDate} · {activity.startTime} · {activity.deviceName}
+              </p>
+            )}
           </div>
         </div>
 
-        {swipeIndexLabel && (
-          <span
-            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border shrink-0 ${
-              isLight
-                ? 'bg-white border-slate-200 text-slate-500'
-                : 'bg-[#171b26] border-slate-800 text-slate-400'
-            }`}
-            title="Swipe left or right for next/previous card"
-          >
-            ‹ {swipeIndexLabel} ›
-          </span>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {swipeIndexLabel && !isLandscapeChart && (
+            <span
+              className={`text-[10px] font-mono px-2 py-0.5 rounded-full border shrink-0 ${
+                isLight
+                  ? 'bg-white border-slate-200 text-slate-500'
+                  : 'bg-[#171b26] border-slate-800 text-slate-400'
+              }`}
+              title="Swipe left or right for next/previous card"
+            >
+              ‹ {swipeIndexLabel} ›
+            </span>
+          )}
+
+          {onToggleLandscapeChart && (
+            <button
+              type="button"
+              onClick={onToggleLandscapeChart}
+              aria-label={isLandscapeChart ? 'Exit Landscape Chart' : 'Rotate & Maximize Chart'}
+              title={isLandscapeChart ? 'Exit Landscape Chart' : 'Rotate & Maximize Chart'}
+              className={`min-h-[34px] px-2.5 rounded-xl border flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                isLandscapeChart
+                  ? 'bg-cyan-600 border-cyan-400/60 text-white'
+                  : isLight
+                  ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  : 'bg-[#181c28] border-slate-700/80 text-cyan-300 hover:border-cyan-500/50'
+              }`}
+            >
+              {isLandscapeChart ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Portrait</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Wide Chart</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Athlete Telemetry Stacked Column Layout (Never overlaps on mobile!) */}
+      {/* Athlete Telemetry Stacked Column Layout (Collapsed in Landscape Chart Mode so the chart fills the screen) */}
+      {!isLandscapeChart && (
       <div
         className={`p-3.5 border-b space-y-2 font-mono tabular-nums text-[11px] ${
           isLight
@@ -815,6 +867,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
           </div>
         </div>
       </div>
+      )}
 
       {/* Sub-Navigation Bar (TIMELINE | POWER & PACE | HR & ZONES | optional INTERVALS when > 0) */}
       <div
@@ -950,7 +1003,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                   <span className={`-rotate-90 text-[9px] w-3.5 text-center whitespace-nowrap ${labelColor}`}>
                     Pace/km
                   </span>
-                  <div className="flex-1 h-14 flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none">
+                  <div className={`flex-1 ${isLandscapeChart ? 'h-20' : 'h-14'} flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none`}>
                     <span className={subValueColor}>{formatPaceShort(chartData.minPace)}</span>
                     <span className={`font-semibold ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`}>
                       {activity.paceFormatted?.replace('/km', '') || '—'}
@@ -958,7 +1011,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                     <span className={labelColor}>{formatPaceShort(chartData.maxPace)}</span>
                   </div>
                 </div>
-                <div className={`relative flex-1 h-14 overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
+                <div className={`relative flex-1 ${isLandscapeChart ? 'h-20' : 'h-14'} overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
                   <svg
                     viewBox={`0 0 ${chartData.width} ${chartData.height}`}
                     preserveAspectRatio="none"
@@ -987,7 +1040,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                   <span className={`-rotate-90 text-[9px] w-3.5 text-center whitespace-nowrap ${labelColor}`}>
                     Power
                   </span>
-                  <div className="flex-1 h-14 flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none">
+                  <div className={`flex-1 ${isLandscapeChart ? 'h-20' : 'h-14'} flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none`}>
                     <span className={subValueColor}>{chartData.maxWatts}</span>
                     <span className={`font-semibold ${isLight ? 'text-purple-600' : 'text-purple-400'}`}>
                       {activity.avgPower || '—'}
@@ -995,7 +1048,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                     <span className={labelColor}>0</span>
                   </div>
                 </div>
-                <div className={`relative flex-1 h-14 overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
+                <div className={`relative flex-1 ${isLandscapeChart ? 'h-20' : 'h-14'} overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
                   <svg
                     viewBox={`0 0 ${chartData.width} ${chartData.height}`}
                     preserveAspectRatio="none"
@@ -1023,7 +1076,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                 <span className={`-rotate-90 text-[9px] w-3.5 text-center whitespace-nowrap ${labelColor}`}>
                   HR
                 </span>
-                <div className="flex-1 h-14 flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none">
+                <div className={`flex-1 ${isLandscapeChart ? 'h-20' : 'h-14'} flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none`}>
                   <span className={subValueColor}>{activity.maxHr || chartData.maxHr}</span>
                   <span className={`font-semibold ${isLight ? 'text-rose-600' : 'text-rose-400'}`}>
                     {activity.avgHr || '—'}
@@ -1031,7 +1084,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                   <span className={labelColor}>{chartData.minHr}</span>
                 </div>
               </div>
-              <div className={`relative flex-1 h-14 overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
+              <div className={`relative flex-1 ${isLandscapeChart ? 'h-20' : 'h-14'} overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
                 <svg
                   viewBox={`0 0 ${chartData.width} ${chartData.height}`}
                   preserveAspectRatio="none"
@@ -1054,7 +1107,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                   <span className={`-rotate-90 text-[9px] w-3.5 text-center whitespace-nowrap ${labelColor}`}>
                     Cadence
                   </span>
-                  <div className="flex-1 h-12 flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none">
+                  <div className={`flex-1 ${isLandscapeChart ? 'h-16' : 'h-12'} flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none`}>
                     <span className={subValueColor}>{chartData.maxCad}</span>
                     <span className={`font-semibold ${isLight ? 'text-fuchsia-600' : 'text-fuchsia-400'}`}>
                       {activity.cadence || '—'}
@@ -1062,7 +1115,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                     <span className={labelColor}>0</span>
                   </div>
                 </div>
-                <div className={`relative flex-1 h-12 overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
+                <div className={`relative flex-1 ${isLandscapeChart ? 'h-16' : 'h-12'} overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
                   <svg
                     viewBox={`0 0 ${chartData.width} ${chartData.height}`}
                     preserveAspectRatio="none"
@@ -1090,13 +1143,13 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                 <span className={`-rotate-90 text-[9px] w-3.5 text-center whitespace-nowrap ${labelColor}`}>
                   Altitude
                 </span>
-                <div className={`flex-1 h-12 flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none ${subValueColor}`}>
+                <div className={`flex-1 ${isLandscapeChart ? 'h-16' : 'h-12'} flex flex-col justify-between text-right font-mono tabular-nums text-[9px] leading-none ${subValueColor}`}>
                   <span>{chartData.maxAlt}</span>
                   <span>{Math.round((chartData.maxAlt + chartData.minAlt) / 2)}</span>
                   <span>{chartData.minAlt}</span>
                 </div>
               </div>
-              <div className={`relative flex-1 h-12 overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
+              <div className={`relative flex-1 ${isLandscapeChart ? 'h-16' : 'h-12'} overflow-hidden ${isLight ? 'bg-slate-50' : 'bg-[#10131b]'}`}>
                 <svg
                   viewBox={`0 0 ${chartData.width} ${chartData.height}`}
                   preserveAspectRatio="none"

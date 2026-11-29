@@ -61,6 +61,11 @@ import {
 } from './utils/intervalsClient';
 import { scheduleUpcomingWorkoutNotifications } from './utils/notifications';
 import { triggerHaptic } from './utils/haptics';
+import {
+  notifyDetailViewOpen,
+  requestNativeChartLandscape,
+  useIsPhonePhysicalLandscape,
+} from './utils/orientation';
 
 const LIVE_CACHE_STORAGE_KEY = 'intervals_icu_companion_live_payload_v5';
 const OAUTH_TOKEN_STORAGE_KEY = 'intervals_icu_oauth_token_v5';
@@ -394,6 +399,8 @@ export default function App() {
   }, []);
 
   const [selectedItem, setSelectedItem] = useState<SelectedItem>(null);
+  const [isChartMaximized, setIsChartMaximized] = useState<boolean>(false);
+  const isPhonePhysicalLandscape = useIsPhonePhysicalLandscape();
   const [syncToast, setSyncToast] = useState<string | null>(null);
   const [showKotlinModal, setShowKotlinModal] = useState<boolean>(false);
   const [showWebLoginSheet, setShowWebLoginSheet] = useState<boolean>(false);
@@ -405,6 +412,38 @@ export default function App() {
   );
   const manualDeviceModeRef = useRef<boolean>(false);
   const isTabletLandscape = deviceMode === 'tablet-landscape';
+  const isPhoneLandscapeChart = Boolean(
+    selectedItem &&
+      !isTabletLandscape &&
+      (isChartMaximized || isPhonePhysicalLandscape || deviceMode === 'phone-landscape')
+  );
+
+  // Option A Orientation Policy:
+  // Keep Calendar, Incoming, and Settings locked to Portrait on phones,
+  // and unlock sensor rotation automatically only while a workout/activity Detail view is open.
+  useEffect(() => {
+    const isDetailOpen = Boolean(selectedItem) && activeSection !== 'settings' && !isOnboardingActive;
+    notifyDetailViewOpen(isDetailOpen);
+    if (!isDetailOpen) {
+      setIsChartMaximized(false);
+      setDeviceMode((prev) => (prev === 'phone-landscape' ? 'phone-portrait' : prev));
+    }
+  }, [selectedItem, activeSection, isOnboardingActive]);
+
+  const handleToggleLandscapeChart = useCallback(() => {
+    triggerHaptic('medium');
+    setIsChartMaximized((prev) => {
+      const next = !(prev || isPhonePhysicalLandscape || deviceMode === 'phone-landscape');
+      requestNativeChartLandscape(next);
+      if (isEmulatorActive) {
+        setDeviceMode((curr) => {
+          if (curr === 'tablet-portrait' || curr === 'tablet-landscape') return curr;
+          return next ? 'phone-landscape' : 'phone-portrait';
+        });
+      }
+      return next;
+    });
+  }, [isPhonePhysicalLandscape, deviceMode, isEmulatorActive]);
 
   // Automatically adapt between Tablet Portrait and Tablet Landscape on physical tablets while keeping Phones locked to Portrait
   useEffect(() => {
@@ -412,7 +451,10 @@ export default function App() {
     const handleResize = () => {
       if (manualDeviceModeRef.current) return;
       const detected = detectViewportDeviceMode();
-      setDeviceMode((prev) => (prev !== detected ? detected : prev));
+      setDeviceMode((prev) => {
+        if (prev === 'phone-landscape') return prev;
+        return prev !== detected ? detected : prev;
+      });
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
@@ -1246,6 +1288,12 @@ export default function App() {
       setIsFilterPopoverOpen(false);
       return true;
     }
+    if (selectedItem && !isTabletLandscape && (isChartMaximized || deviceMode === 'phone-landscape')) {
+      setIsChartMaximized(false);
+      requestNativeChartLandscape(false);
+      setDeviceMode((prev) => (prev === 'phone-landscape' ? 'phone-portrait' : prev));
+      return true;
+    }
     if (selectedItem && !isTabletLandscape) {
       setSelectedItem(null);
       setShowFloatingBottomBar(true);
@@ -1287,6 +1335,8 @@ export default function App() {
     isFilterPopoverOpen,
     selectedItem,
     isTabletLandscape,
+    isChartMaximized,
+    deviceMode,
     activeSection,
     settingsSubMenu,
     weekOffset,
@@ -1494,9 +1544,15 @@ export default function App() {
               }}
             />
           ) : (
-          <main className="max-w-5xl mx-auto px-4 sm:px-5 pt-4 sm:pt-5 space-y-3.5">
-            {/* Scrollable "Intervals Companion" header + Icon-only Settings button (Hidden in Settings) */}
-            {activeSection !== 'settings' && (
+          <main
+            className={`max-w-5xl mx-auto ${
+              isPhoneLandscapeChart
+                ? 'px-2.5 pt-2 space-y-2'
+                : 'px-4 sm:px-5 pt-4 sm:pt-5 space-y-3.5'
+            }`}
+          >
+            {/* Scrollable "Intervals Companion" header + Icon-only Settings button (Hidden in Settings and Phone Landscape Chart Mode) */}
+            {activeSection !== 'settings' && !isPhoneLandscapeChart && (
               <div className="flex items-center justify-between gap-3 pt-1 pb-0.5 px-0.5">
                 <div className="min-w-0">
                   <button
@@ -1543,7 +1599,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Detailed View when a Scheduled Workout or Completed Activity is clicked (Full-view in Phone/Tablet Portrait) */}
+            {/* Detailed View when a Scheduled Workout or Completed Activity is clicked (Full-view in Phone/Tablet Portrait & Phone Landscape Chart Mode) */}
             {selectedItem && !isTabletLandscape ? (
               <section className="animate-in fade-in duration-150">
                 {selectedItem.type === 'planned' ? (
@@ -1551,7 +1607,10 @@ export default function App() {
                     workout={selectedItem.workout}
                     isLight={isLight}
                     t={t}
+                    isLandscapeChart={isPhoneLandscapeChart}
+                    onToggleLandscapeChart={handleToggleLandscapeChart}
                     onClose={() => {
+                      setIsChartMaximized(false);
                       setSelectedItem(null);
                       setShowFloatingBottomBar(true);
                     }}
@@ -1572,7 +1631,10 @@ export default function App() {
                     activity={selectedItem.activity}
                     isLight={isLight}
                     t={t}
+                    isLandscapeChart={isPhoneLandscapeChart}
+                    onToggleLandscapeChart={handleToggleLandscapeChart}
                     onClose={() => {
+                      setIsChartMaximized(false);
                       setSelectedItem(null);
                       setShowFloatingBottomBar(true);
                     }}

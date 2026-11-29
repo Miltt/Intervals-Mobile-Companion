@@ -4,6 +4,8 @@ import {
   Footprints,
   Dumbbell,
   Activity,
+  Maximize2,
+  Minimize2,
   Sparkles,
   Waves,
 } from 'lucide-react';
@@ -18,6 +20,8 @@ interface PlannedWorkoutDetailProps {
   onSwipePrev?: () => void;
   onSwipeNext?: () => void;
   swipeIndexLabel?: string;
+  isLandscapeChart?: boolean;
+  onToggleLandscapeChart?: () => void;
   t?: (key: string, params?: Record<string, string | number>) => string;
 }
 
@@ -45,8 +49,11 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
   onSwipePrev,
   onSwipeNext,
   swipeIndexLabel,
+  isLandscapeChart = false,
+  onToggleLandscapeChart,
   t,
 }) => {
+  const hasRunStepChart = workout.sport === 'Run' && workout.steps.length > 0;
   const tr = (key: string, fallback: string) => (t ? t(key) : fallback);
   const [selectedStep, setSelectedStep] = useState<WorkoutStepBlock | null>(
     workout.steps[0] || null
@@ -125,9 +132,9 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
           : 'bg-[#181b24] border-slate-800/90 text-slate-100'
       }`}
     >
-      {/* Compact Top Header Bar (No top-right cross button) */}
+      {/* Compact Top Header Bar (with Landscape Chart Maximize button for Running step charts) */}
       <div
-        className={`px-3.5 py-2.5 border-b space-y-2.5 ${
+        className={`px-3.5 ${isLandscapeChart ? 'py-1.5' : 'py-2.5'} border-b space-y-2 ${
           isLight
             ? 'bg-slate-50/90 border-slate-200'
             : 'bg-[#141720] border-slate-800/80'
@@ -137,7 +144,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={isLandscapeChart && onToggleLandscapeChart ? onToggleLandscapeChart : onClose}
               className={`min-h-[34px] min-w-[34px] -ml-1 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                 isLight
                   ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -147,39 +154,84 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <div
-              className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 ${
-                isLight
-                  ? 'bg-white border-slate-200'
-                  : 'bg-slate-800/90 border-slate-700/70'
-              }`}
-            >
-              {getSportIcon(workout.sport)}
-            </div>
+            {!isLandscapeChart && (
+              <div
+                className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 ${
+                  isLight
+                    ? 'bg-white border-slate-200'
+                    : 'bg-slate-800/90 border-slate-700/70'
+                }`}
+              >
+                {getSportIcon(workout.sport)}
+              </div>
+            )}
             <div className="min-w-0">
-              <h2 className={`text-sm font-bold tracking-tight truncate ${valueColor}`}>
-                {workout.name}
-              </h2>
-              <p className={`text-[11px] font-mono tabular-nums ${labelColor}`}>
-                {weekdayName} · {dayMonthStr} · {workout.startTime || '08:00 AM'}
-              </p>
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className={`text-sm font-bold tracking-tight truncate ${valueColor}`}>
+                  {workout.name}
+                </h2>
+                {isLandscapeChart && (
+                  <span className={`text-[11px] font-mono tabular-nums truncate ${labelColor}`}>
+                    · {workout.durationLabel}
+                    {workout.distanceKm ? ` · ${workout.distanceKm} km` : ''}
+                    {workout.load ? ` · Load ${workout.load}` : ''}
+                    {workout.intensityPct ? ` · ${workout.intensityPct}%` : ''}
+                  </span>
+                )}
+              </div>
+              {!isLandscapeChart && (
+                <p className={`text-[11px] font-mono tabular-nums ${labelColor}`}>
+                  {weekdayName} · {dayMonthStr} · {workout.startTime || '08:00 AM'}
+                </p>
+              )}
             </div>
           </div>
 
-          {swipeIndexLabel && (
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold shrink-0 border ${
-                isLight
-                  ? 'bg-white border-slate-200 text-slate-500'
-                  : 'bg-slate-800/80 border-slate-700 text-slate-400'
-              }`}
-            >
-              {swipeIndexLabel}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {swipeIndexLabel && !isLandscapeChart && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold shrink-0 border ${
+                  isLight
+                    ? 'bg-white border-slate-200 text-slate-500'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-400'
+                }`}
+              >
+                {swipeIndexLabel}
+              </span>
+            )}
+
+            {hasRunStepChart && onToggleLandscapeChart && (
+              <button
+                type="button"
+                onClick={onToggleLandscapeChart}
+                aria-label={isLandscapeChart ? 'Exit Landscape Chart' : 'Rotate & Maximize Chart'}
+                title={isLandscapeChart ? 'Exit Landscape Chart' : 'Rotate & Maximize Chart'}
+                className={`min-h-[34px] px-2.5 rounded-xl border flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                  isLandscapeChart
+                    ? 'bg-cyan-600 border-cyan-400/60 text-white'
+                    : isLight
+                    ? 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    : 'bg-[#181c28] border-slate-700/80 text-cyan-300 hover:border-cyan-500/50'
+                }`}
+              >
+                {isLandscapeChart ? (
+                  <>
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Portrait</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Wide Chart</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Compact Summary KPI Strip: Duration, Distance, Load, Intensity */}
+        {/* Compact Summary KPI Strip: Duration, Distance, Load, Intensity (Hidden in Landscape Chart Mode) */}
+        {!isLandscapeChart && (
         <div
           className={`grid grid-cols-4 gap-2 pt-2 border-t font-mono tabular-nums ${
             isLight ? 'border-slate-200/80' : 'border-slate-800/70'
@@ -223,9 +275,11 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
             </div>
           </div>
         </div>
+        )}
       </div>
 
-      {/* Middle Section: Structured Workout Steps + Zone Distribution Bars */}
+      {/* Middle Section: Structured Workout Steps + Zone Distribution Bars (Collapsed when Landscape Chart is active on a Run workout) */}
+      {(!isLandscapeChart || !hasRunStepChart) && (
       <div
         className={`p-3.5 space-y-4 ${
           workout.sport === 'Run' && workout.steps.length > 0
@@ -332,6 +386,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Planned Pace-Time Chart — Shown ONLY for Running workouts */}
       {workout.sport === 'Run' && workout.steps.length > 0 && (
@@ -375,7 +430,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
                   {tr('detail.pace_km', 'Pace/km')}
                 </div>
                 <div
-                  className={`flex-1 h-32 flex flex-col justify-between text-right font-mono tabular-nums text-[10px] py-1 ${labelColor}`}
+                  className={`flex-1 ${isLandscapeChart ? 'h-56' : 'h-32'} flex flex-col justify-between text-right font-mono tabular-nums text-[10px] py-1 ${labelColor}`}
                 >
                   <span>3:20</span>
                   <span>3:42</span>
@@ -386,7 +441,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
 
               {/* Plot Area with Horizontal Gridlines and Proportional Duration Step Blocks */}
               <div
-                className={`relative flex-1 h-32 border-b border-l ${
+                className={`relative flex-1 ${isLandscapeChart ? 'h-56' : 'h-32'} border-b border-l ${
                   isLight
                     ? 'bg-white border-slate-300'
                     : 'bg-[#12151e] border-slate-700/80'

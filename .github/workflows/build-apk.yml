@@ -182,6 +182,43 @@ jobs:
               private void registerNativeHapticsBridge() {
                   if (getBridge() != null && getBridge().getWebView() != null) {
                       getBridge().getWebView().addJavascriptInterface(new NativeHapticsBridge(), "AndroidHaptics");
+                      getBridge().getWebView().addJavascriptInterface(new NativeOrientationBridge(), "AndroidOrientation");
+                  }
+              }
+
+              public class NativeOrientationBridge {
+                  @JavascriptInterface
+                  public void setDetailViewOpen(final boolean isOpen) {
+                      runOnUiThread(() -> {
+                          try {
+                              Configuration config = getResources().getConfiguration();
+                              if (config.smallestScreenWidthDp >= 600) {
+                                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                              } else if (isOpen) {
+                                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                              } else {
+                                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                              }
+                          } catch (Throwable ignored) {
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void setForceLandscapeChart(final boolean forceLandscape) {
+                      runOnUiThread(() -> {
+                          try {
+                              Configuration config = getResources().getConfiguration();
+                              if (config.smallestScreenWidthDp >= 600) {
+                                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                              } else if (forceLandscape) {
+                                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                              } else {
+                                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                              }
+                          } catch (Throwable ignored) {
+                          }
+                      });
                   }
               }
 
@@ -405,10 +442,10 @@ jobs:
               '        android:translateY="-76">\n'
               '        <path\n'
               '            android:fillColor="#FFFFFF"\n'
-              '            android:pathData="M172,326 A120,120 0 0,1 256,136 L256,96 L336,156 L256,216 L256,176 A80,80 0 0,0 202,298 Z" />\n'
+              '            android:pathData="M144.6,334.0 A136,136 0 0,1 256,120 L256,92 L336,144 L256,196 L256,168 A88,88 0 0,0 183.9,306.5 Z" />\n'
               '        <path\n'
               '            android:fillColor="#FFFFFF"\n'
-              '            android:pathData="M340,186 A120,120 0 0,1 256,376 L256,416 L176,356 L256,296 L256,336 A80,80 0 0,0 310,214 Z" />\n'
+              '            android:pathData="M367.4,178.0 A136,136 0 0,1 256,392 L256,420 L176,368 L256,316 L256,344 A88,88 0 0,0 328.1,205.5 Z" />\n'
               '    </group>\n'
               '</vector>\n'
           )

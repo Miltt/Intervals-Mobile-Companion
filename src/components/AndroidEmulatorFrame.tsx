@@ -23,6 +23,7 @@ import { KOTLIN_ANDROID_FILES, KotlinSourceFile } from '../data/kotlinProjectFil
 
 export type DeviceViewportMode =
   | 'phone-portrait'
+  | 'phone-landscape'
   | 'tablet-portrait'
   | 'tablet-landscape';
 
@@ -60,9 +61,9 @@ export const AndroidEmulatorFrame: React.FC<AndroidEmulatorFrameProps> = ({
   );
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
-  // Automatically collapse the IDE code pane when switching to Tablet Landscape so the 980px tablet fits comfortably
+  // Automatically collapse the IDE code pane when switching to Tablet Landscape or Phone Landscape so the wide device fits comfortably
   useEffect(() => {
-    if (deviceMode === 'tablet-landscape') {
+    if (deviceMode === 'tablet-landscape' || deviceMode === 'phone-landscape') {
       setShowSplitIde(false);
     }
   }, [deviceMode]);
@@ -122,6 +123,8 @@ export const AndroidEmulatorFrame: React.FC<AndroidEmulatorFrameProps> = ({
   const frameSizeClass =
     deviceMode === 'tablet-landscape'
       ? 'w-full max-w-[980px] lg:w-[980px] h-[680px] rounded-[38px]'
+      : deviceMode === 'phone-landscape'
+      ? 'w-full max-w-[840px] lg:w-[840px] h-[440px] rounded-[42px]'
       : deviceMode === 'tablet-portrait'
       ? 'w-full max-w-[580px] sm:w-[580px] h-[840px] rounded-[42px]'
       : 'w-[396px] sm:w-[412px] h-[840px] rounded-[46px]';
