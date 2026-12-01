@@ -183,6 +183,44 @@ jobs:
                   if (getBridge() != null && getBridge().getWebView() != null) {
                       getBridge().getWebView().addJavascriptInterface(new NativeHapticsBridge(), "AndroidHaptics");
                       getBridge().getWebView().addJavascriptInterface(new NativeOrientationBridge(), "AndroidOrientation");
+                      getBridge().getWebView().addJavascriptInterface(new NativeShareBridge(), "AndroidShare");
+                  }
+              }
+
+              public class NativeShareBridge {
+                  @JavascriptInterface
+                  public void shareApp(final String title, final String text) {
+                      runOnUiThread(() -> {
+                          try {
+                              Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                              sendIntent.setType("text/plain");
+                              if (title != null && !title.isEmpty()) {
+                                  sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                              }
+                              sendIntent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
+                              Intent shareIntent = Intent.createChooser(sendIntent, title != null ? title : "Share Intervals Companion");
+                              startActivity(shareIntent);
+                          } catch (Throwable ignored) {
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void openPlayStore(final String packageName) {
+                      runOnUiThread(() -> {
+                          String pkg = (packageName != null && !packageName.isEmpty()) ? packageName : getPackageName();
+                          try {
+                              Intent marketIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg));
+                              marketIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(marketIntent);
+                          } catch (Throwable e) {
+                              try {
+                                  Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + pkg));
+                                  startActivity(webIntent);
+                              } catch (Throwable ignored) {
+                              }
+                          }
+                      });
                   }
               }
 

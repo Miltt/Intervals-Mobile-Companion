@@ -4,19 +4,24 @@ import {
   Bell,
   CalendarRange,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   ExternalLink,
   FileText,
   Gauge,
   Globe,
+  HelpCircle,
   Languages,
   Laptop,
   LogOut,
+  Mail,
   Moon,
   RefreshCw,
+  Share2,
   Shield,
   ShieldCheck,
+  Star,
   Sun,
   User,
   Wifi,
@@ -36,17 +41,56 @@ export type SettingsSubMenu =
   | 'language'
   | 'appearance'
   | 'sync'
-  | 'terms';
+  | 'terms'
+  | 'about';
 
 const PRIVACY_POLICY_REPO_URL =
   'https://github.com/Miltt/Intervals-Mobile-Companion/blob/main/PRIVACY.md';
 const TERMS_REPO_URL =
   'https://github.com/Miltt/Intervals-Mobile-Companion/blob/main/TERMS.md';
+const GITHUB_REPO_URL =
+  'https://github.com/Miltt/Intervals-Mobile-Companion';
+const PLAY_STORE_PACKAGE_ID = 'icu.intervals.companion';
+const PLAY_STORE_WEB_URL = `https://play.google.com/store/apps/details?id=${PLAY_STORE_PACKAGE_ID}`;
+const SUPPORT_EMAIL = 'inbox@miltt.net';
 const APP_VERSION_STR = import.meta.env.VITE_APP_VERSION || '1.3.0';
 const APP_BUILD_NUM = import.meta.env.VITE_BUILD_NUMBER
   ? `Build #${import.meta.env.VITE_BUILD_NUMBER}`
   : 'Build 2026.11';
 const APP_BUILD_VERSION = `v${APP_VERSION_STR} (${APP_BUILD_NUM})`;
+
+const FAQ_ITEMS = [
+  {
+    id: 'oauth-sync',
+    question: 'How does Intervals.icu OAuth 2.0 sync work?',
+    answer:
+      'Intervals Companion connects directly to your Intervals.icu account using official OAuth 2.0 authentication with PKCE (S256). Your OAuth access token and cached training calendar are stored locally on your device only — no third-party intermediate servers store your credentials or workout history.',
+  },
+  {
+    id: 'auto-manual-sync',
+    question: 'How do Auto-Sync (6h / 12h / 24h) and Manual Sync work?',
+    answer:
+      'You can pull down from the top of the Calendar or Incoming screen at any time to trigger an immediate sync. When Auto-Sync (6h, 12h, or 24h) is selected under Settings → Sync & Units, the app automatically refreshes your calendar and completed activities on schedule and when you resume the app (while respecting your Wi-Fi-only preference).',
+  },
+  {
+    id: 'landscape-charts',
+    question: 'How do I view larger telemetry charts in Landscape mode?',
+    answer:
+      'Open any Completed Activity or Planned Running Workout and either rotate your phone horizontally or tap the "Wide Chart" button in the top-right corner. The summary cards collapse automatically so the interactive Pace, Heart Rate, Power, Cadence, and Altitude charts fill the wide screen.',
+  },
+  {
+    id: 'sport-filters',
+    question: 'Why are some workout types hidden on my Calendar?',
+    answer:
+      'Tap the circular Filter button in the bottom-right corner of the Calendar or Incoming screen. You can filter by status (All, Scheduled, Completed) and toggle any sport discovered in your Intervals.icu account.',
+  },
+  {
+    id: 'morning-digest',
+    question: 'How do Morning Workout Digest notifications work?',
+    answer:
+      'Under Settings → Notifications, enable the Daily Morning Workout Digest and pick your preferred reminder time. The app schedules local device notifications summarizing your planned workouts for each upcoming training day.',
+  },
+];
 
 interface SettingsScreenProps {
   settings: AppSettings;
@@ -84,6 +128,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onLogout,
 }) => {
   const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState<boolean>(false);
+  const [openFaqId, setOpenFaqId] = useState<string | null>('oauth-sync');
   const effectiveSubMenu: SettingsSubMenu = isTabletLandscape
     ? activeSubMenu || 'account'
     : activeSubMenu;
@@ -91,6 +137,66 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const flashSaved = (msg: string) => {
     setSavedFeedback(msg);
     setTimeout(() => setSavedFeedback(null), 2400);
+  };
+
+  const handleConfirmLogout = () => {
+    setShowLogoutConfirm(false);
+    onLogout();
+    flashSaved(t('settings.account.not_signed_in'));
+  };
+
+  const handleRateApp = () => {
+    if (typeof window !== 'undefined') {
+      const win = window as Window & {
+        AndroidShare?: {
+          openPlayStore?: (pkg: string) => void;
+        };
+      };
+      if (win.AndroidShare && typeof win.AndroidShare.openPlayStore === 'function') {
+        win.AndroidShare.openPlayStore(PLAY_STORE_PACKAGE_ID);
+        return;
+      }
+      window.location.assign(PLAY_STORE_WEB_URL);
+    }
+  };
+
+  const handleShareApp = async () => {
+    const shareTitle = 'Intervals Companion for Android';
+    const shareText = `Check out Intervals Companion — a fast mobile training calendar & telemetry viewer for Intervals.icu: ${PLAY_STORE_WEB_URL}`;
+
+    if (typeof window !== 'undefined') {
+      const win = window as Window & {
+        AndroidShare?: {
+          shareApp?: (title: string, text: string) => void;
+        };
+      };
+      if (win.AndroidShare && typeof win.AndroidShare.shareApp === 'function') {
+        win.AndroidShare.shareApp(shareTitle, shareText);
+        return;
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: 'Check out Intervals Companion — mobile training calendar & telemetry viewer for Intervals.icu',
+          url: PLAY_STORE_WEB_URL,
+        });
+        return;
+      } catch {
+        // User cancelled or share failed; fall back to clipboard
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(shareText);
+        flashSaved('Google Play share link copied!');
+      } catch {
+        // ignore
+      }
+    }
   };
 
   const cardClass = isLight
@@ -128,6 +234,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     appearance: t('settings.menu.appearance'),
     sync: t('settings.menu.sync'),
     terms: t('settings.menu.terms'),
+    about: 'About, Help & FAQ',
   };
 
   return (
@@ -390,16 +497,35 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
           </a>
 
+          {/* 8. About, Help & FAQ (Rate App, Share App & OAuth Sync FAQ) */}
+          <button
+            type="button"
+            onClick={() => onSelectSubMenu('about')}
+            className={getMenuItemClass('about')}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                <HelpCircle className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold truncate">
+                  About, Help &amp; FAQ
+                </div>
+                <div className={subTextClass}>
+                  How OAuth sync works · Rate &amp; Share · {APP_BUILD_VERSION}
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
+
           {/* Log Out & Build Version inside Left Pane when in Tablet Landscape */}
           {isTabletLandscape && (
             <div className="pt-3 flex flex-col items-center justify-center text-center gap-2">
               {settings.isLoggedIn && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onLogout();
-                    flashSaved(t('settings.account.not_signed_in'));
-                  }}
+                  onClick={() => setShowLogoutConfirm(true)}
                   className="w-full py-2.5 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
                   <LogOut className="w-3.5 h-3.5" />
@@ -463,6 +589,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
                 <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
               </div>
+
+              <button
+                type="button"
+                onClick={() => setShowLogoutConfirm(true)}
+                className="w-full py-2.5 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{t('settings.account.logout')}</span>
+              </button>
             </div>
           ) : (
             <div className="space-y-3">
@@ -924,6 +1059,178 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </div>
       )}
 
+      {/* SUB-MENU 7: ABOUT, HELP & FAQ */}
+      {effectiveSubMenu === 'about' && (
+        <div className="space-y-4">
+          {/* Quick Actions: Rate App & Share App */}
+          <div className={cardClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Star className="w-4 h-4 text-amber-400" />
+                <span className={labelClass}>Rate &amp; Share</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400">
+                Google Play
+              </span>
+            </div>
+
+            <p className={subTextClass}>
+              Enjoying Intervals Companion? Leaving a quick rating on Google Play or sharing the app with training partners helps support ongoing development.
+            </p>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={handleRateApp}
+                className={`p-3 rounded-xl border flex items-center justify-center gap-2 text-xs font-bold transition-colors cursor-pointer ${
+                  isLight
+                    ? 'bg-amber-50 hover:bg-amber-100/80 border-amber-200 text-amber-800'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30 text-amber-300'
+                }`}
+              >
+                <Star className="w-4 h-4 text-amber-400 fill-amber-400 shrink-0" />
+                <span>Rate App</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleShareApp}
+                className={`p-3 rounded-xl border flex items-center justify-center gap-2 text-xs font-bold transition-colors cursor-pointer ${
+                  isLight
+                    ? 'bg-cyan-50 hover:bg-cyan-100/80 border-cyan-200 text-cyan-800'
+                    : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/30 text-cyan-300'
+                }`}
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>Share App</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Expandable Help / FAQ Section */}
+          <div className={cardClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HelpCircle className="w-4 h-4 text-cyan-500" />
+                <span className={labelClass}>Help &amp; Frequently Asked Questions</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400">
+                {FAQ_ITEMS.length} topics
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {FAQ_ITEMS.map((item) => {
+                const isOpen = openFaqId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-xl border overflow-hidden transition-colors ${
+                      isLight
+                        ? 'bg-slate-50/80 border-slate-200'
+                        : 'bg-[#10131b] border-slate-800'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqId(isOpen ? null : item.id)}
+                      className="w-full px-3.5 py-3 flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <span
+                        className={`text-xs font-bold leading-snug ${
+                          isLight ? 'text-slate-900' : 'text-slate-100'
+                        }`}
+                      >
+                        {item.question}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 shrink-0 text-slate-400 transition-transform duration-200 ${
+                          isOpen ? 'rotate-180 text-cyan-400' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div
+                        className={`px-3.5 pb-3 pt-1 text-xs leading-relaxed border-t ${
+                          isLight
+                            ? 'border-slate-200/80 text-slate-600'
+                            : 'border-slate-800/80 text-slate-300'
+                        }`}
+                      >
+                        {item.answer}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* App Info & Support Contact Card */}
+          <div className={cardClass}>
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span className={labelClass}>Application Details &amp; Support</span>
+            </div>
+
+            <div
+              className={`p-3 rounded-xl border space-y-2 text-xs font-mono ${
+                isLight
+                  ? 'bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-[#10131b] border-slate-800 text-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={subTextClass}>App Version</span>
+                <span className="font-bold">{APP_BUILD_VERSION}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className={subTextClass}>Package ID</span>
+                <span>{PLAY_STORE_PACKAGE_ID}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className={subTextClass}>OAuth Client</span>
+                <span>Intervals.icu OAuth 2.0 (PKCE S256)</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <a
+                href={`mailto:${SUPPORT_EMAIL}?subject=Intervals%20Companion%20Feedback`}
+                className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-semibold transition-colors ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                    : 'bg-[#10131b] hover:bg-slate-800/70 border-slate-800 text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Mail className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <span className="truncate">{SUPPORT_EMAIL}</span>
+                </div>
+                <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              </a>
+
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs font-semibold transition-colors ${
+                  isLight
+                    ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                    : 'bg-[#10131b] hover:bg-slate-800/70 border-slate-800 text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="truncate">GitHub Repository</span>
+                </div>
+                <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
       </div>
       </div>
 
@@ -933,10 +1240,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           {settings.isLoggedIn && (
             <button
               type="button"
-              onClick={() => {
-                onLogout();
-                flashSaved(t('settings.account.not_signed_in'));
-              }}
+              onClick={() => setShowLogoutConfirm(true)}
               className="px-5 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -946,6 +1250,75 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
           <div className="text-[11px] font-mono text-slate-500">
             Intervals Companion · {APP_BUILD_VERSION}
+          </div>
+        </div>
+      )}
+
+      {/* Logout Confirmation AlertDialog */}
+      {showLogoutConfirm && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="logout-dialog-title"
+          aria-describedby="logout-dialog-desc"
+          onClick={() => setShowLogoutConfirm(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl border p-5 shadow-2xl space-y-4 ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-[#161923] border-slate-700/90 text-slate-100'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
+                <LogOut className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h2
+                  id="logout-dialog-title"
+                  className="text-sm sm:text-base font-extrabold tracking-tight"
+                >
+                  Log out of Intervals.icu?
+                </h2>
+                <p
+                  id="logout-dialog-desc"
+                  className={`text-xs leading-relaxed ${
+                    isLight ? 'text-slate-600' : 'text-slate-400'
+                  }`}
+                >
+                  This will disconnect{' '}
+                  <span className={`font-semibold ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>
+                    {settings.athleteName || 'your account'}
+                  </span>{' '}
+                  from this device. You can sign back in with Intervals.icu OAuth at any time.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowLogoutConfirm(false)}
+                className={`min-h-[40px] px-4 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  isLight
+                    ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                    : 'bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmLogout}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{t('settings.account.logout')}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
