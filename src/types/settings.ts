@@ -148,6 +148,7 @@ export interface AppSettings {
   hasCompletedOnboarding: boolean;
   athleteName: string;
   athleteEmail: string;
+  athleteAvatarUrl?: string;
   language: string; // e.g. 'en' | 'de' | 'ru' | 'fr' | 'it' or any language from /public/locales/index.json
   autoSyncHours: 6 | 12 | 24 | 0; // 0 = Manual pull-to-refresh only
   themeMode: ThemeMode;
@@ -218,6 +219,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   hasCompletedOnboarding: false,
   athleteName: '',
   athleteEmail: '',
+  athleteAvatarUrl: '',
   language: getSystemDefaultLanguage(),
   autoSyncHours: 24,
   themeMode: 'system',

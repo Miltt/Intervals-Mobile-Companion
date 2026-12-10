@@ -32,11 +32,43 @@ function escapeHtml(unsafe: string): string {
     .replace(/'/g, '&#039;');
 }
 
+function extractSafeAvatarUrl(raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const obj = raw as Record<string, unknown>;
+  const nested =
+    obj.athlete && typeof obj.athlete === 'object'
+      ? (obj.athlete as Record<string, unknown>)
+      : null;
+  const candidates = [
+    obj.profile_medium,
+    obj.profileMedium,
+    obj.profile,
+    nested?.profile_medium,
+    nested?.profileMedium,
+    nested?.profile,
+  ];
+  for (const val of candidates) {
+    if (typeof val !== 'string') continue;
+    const trimmed = val.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
 // In-memory OAuth session store for the authenticated athlete via Web Browser Login
 let oauthSession: {
   accessToken: string;
   athleteId: string;
   athleteName: string;
+  athleteAvatarUrl?: string;
 } | null = null;
 
 // In-memory PKCE verifier store keyed by OAuth state parameter
@@ -110,6 +142,7 @@ async function startServer() {
       accessToken: oauthSession?.accessToken || null,
       athleteName: oauthSession?.athleteName || null,
       athleteId: oauthSession?.athleteId || '0',
+      athleteAvatarUrl: oauthSession?.athleteAvatarUrl || null,
       syncPolicyHours: 24,
     });
   });
@@ -184,10 +217,29 @@ async function startServer() {
 
         if (tokenRes.ok) {
           const tokenData = await tokenRes.json();
+          const accessToken = String(tokenData.access_token || '');
+          let athleteAvatarUrl = extractSafeAvatarUrl(tokenData.athlete);
+          if (!athleteAvatarUrl && accessToken) {
+            try {
+              const profRes = await fetch(`${INTERVALS_BASE_URL}/athlete/0/profile`, {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: 'application/json',
+                },
+              });
+              if (profRes.ok) {
+                const prof = await profRes.json().catch(() => null);
+                athleteAvatarUrl = extractSafeAvatarUrl(prof);
+              }
+            } catch {
+              // ignore if unavailable
+            }
+          }
           oauthSession = {
-            accessToken: String(tokenData.access_token || ''),
+            accessToken,
             athleteId: String(tokenData.athlete?.id || '0'),
             athleteName: String(tokenData.athlete?.name || 'Intervals.icu Athlete'),
+            athleteAvatarUrl: athleteAvatarUrl || undefined,
           };
         } else {
           authError = `HTTP ${tokenRes.status}`;
@@ -209,11 +261,13 @@ async function startServer() {
               const token = ${JSON.stringify(oauthSession?.accessToken || '')};
               const athleteName = ${JSON.stringify(oauthSession?.athleteName || 'Intervals.icu Athlete')};
               const athleteId = ${JSON.stringify(oauthSession?.athleteId || '0')};
+              const athleteAvatarUrl = ${JSON.stringify(oauthSession?.athleteAvatarUrl || '')};
               if (token) {
                 localStorage.setItem('intervals_icu_oauth_token_v5', JSON.stringify({
                   accessToken: token,
                   athleteName: athleteName,
                   athleteId: athleteId,
+                  athleteAvatarUrl: athleteAvatarUrl,
                   savedAt: new Date().toISOString()
                 }));
               }
@@ -225,6 +279,7 @@ async function startServer() {
                 accessToken: ${JSON.stringify(oauthSession?.accessToken || '')},
                 athleteName: ${JSON.stringify(oauthSession?.athleteName || 'Intervals.icu Athlete')},
                 athleteId: ${JSON.stringify(oauthSession?.athleteId || '0')},
+                athleteAvatarUrl: ${JSON.stringify(oauthSession?.athleteAvatarUrl || '')},
                 error: ${JSON.stringify(authError)}
               }, window.location.origin);
               window.close();
@@ -247,10 +302,9 @@ async function startServer() {
 
   app.get(['/auth/callback', '/auth/callback/'], authLimiter, callbackHandler);
 
-  // 3. Logout endpoint — kills active server OAuth session and PKCE state
+  // 3. Logout endpoint — kills active server OAuth session (keeps in-flight PKCE entries intact to avoid re-login race)
   app.post('/api/auth/logout', authLimiter, (_req, res) => {
     oauthSession = null;
-    pkceStore.clear();
     res.json({ ok: true });
   });
 
@@ -271,16 +325,16 @@ async function startServer() {
 </head>
 <body>
   <h1>Privacy Policy — Intervals Companion</h1>
-  <p>Last updated: November 2026</p>
+  <p>Last updated: December 2, 2026</p>
   <div class="card">
     <h2>1. Data We Access</h2>
-    <p>Intervals Companion connects to your <strong>Intervals.icu</strong> account via official OAuth 2.0 authorization using read-only scopes (<code>CALENDAR:READ</code> and <code>ACTIVITY:READ</code>) to display your scheduled workouts and completed training activities.</p>
-    <h2>2. How Your Data Is Stored</h2>
-    <p>Your OAuth access token and cached workout schedule are stored locally on your Android device (using Android EncryptedSharedPreferences and local cache) to allow fast offline viewing and scheduled background refreshes.</p>
-    <h2>3. Data Sharing</h2>
-    <p>We do not sell, rent, or share your personal profile or workout data with any third parties or advertising networks. You can revoke access at any time from your Intervals.icu Settings or by logging out in the app.</p>
+    <p>Intervals Companion connects to your <strong>Intervals.icu</strong> account via official OAuth 2.0 + PKCE authorization using minimal read-only scopes (<code>CALENDAR:READ</code> and <code>ACTIVITY:READ</code>) to display your scheduled workouts, telemetry streams, and completed training activities.</p>
+    <h2>2. How Your Data Is Stored &amp; Used</h2>
+    <p>Your OAuth access token and cached workout schedule are stored exclusively on your device to allow fast offline viewing and scheduled refreshes. We do <strong>not</strong> operate external user databases, and we do <strong>not</strong> use your athlete or workout data for AI or machine learning model training.</p>
+    <h2>3. Data Sharing &amp; Revocation</h2>
+    <p>We do not sell, rent, or share your personal profile or workout data with any third parties or advertising networks. You can revoke access at any time from your Intervals.icu Settings or by logging out in the app, which immediately deletes local tokens, clears cached workouts, and cancels scheduled notifications.</p>
     <h2>4. Contact</h2>
-    <p>For questions or data deletion requests, please open an issue on the project's GitHub repository.</p>
+    <p>For questions or data deletion requests, email <strong>inbox@miltt.net</strong> or open an issue on the project's GitHub repository.</p>
   </div>
 </body>
 </html>`);
@@ -321,7 +375,7 @@ async function startServer() {
         Accept: 'application/json',
       };
 
-      const [athleteRes, eventsRes, activitiesRes, wellnessRes] = await Promise.all([
+      const [athleteRes, eventsRes, activitiesRes] = await Promise.all([
         fetch(`${INTERVALS_BASE_URL}/athlete/${encodeURIComponent(athleteId)}`, { headers }),
         fetch(
           `${INTERVALS_BASE_URL}/athlete/${encodeURIComponent(athleteId)}/events?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}&resolve=true`,
@@ -331,11 +385,37 @@ async function startServer() {
           `${INTERVALS_BASE_URL}/athlete/${encodeURIComponent(athleteId)}/activities?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}`,
           { headers }
         ),
-        fetch(
-          `${INTERVALS_BASE_URL}/athlete/${encodeURIComponent(athleteId)}/wellness?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}`,
-          { headers }
-        ),
       ]);
+
+      // Honour revocation immediately when primary endpoints fail with HTTP 401 (or HTTP 403 on both)
+      if (
+        !eventsRes.ok &&
+        !activitiesRes.ok &&
+        (eventsRes.status === 401 ||
+          activitiesRes.status === 401 ||
+          (eventsRes.status === 403 && activitiesRes.status === 403))
+      ) {
+        oauthSession = null;
+        const status =
+          eventsRes.status === 401 || activitiesRes.status === 401 ? 401 : 403;
+        return res.status(status).json({
+          code: 'REVOKED',
+          error: 'Your Intervals.icu access was revoked or expired. Please sign in again.',
+        });
+      }
+
+      // Propagate HTTP 429 Too Many Requests with Retry-After header for client backoff
+      const rateLimitedRes = [eventsRes, activitiesRes, athleteRes].find((r) => r.status === 429);
+      if (rateLimitedRes) {
+        const retryAfter = rateLimitedRes.headers.get('retry-after');
+        if (retryAfter) {
+          res.setHeader('Retry-After', retryAfter);
+        }
+        return res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: 'Intervals.icu rate limit reached. Backing off automatically.',
+        });
+      }
 
       if (!eventsRes.ok && !activitiesRes.ok) {
         const errText = await eventsRes.text().catch(() => 'Intervals API error');
@@ -347,7 +427,6 @@ async function startServer() {
       const athlete = athleteRes.ok ? await athleteRes.json().catch(() => null) : null;
       const events = eventsRes.ok ? await eventsRes.json().catch(() => []) : [];
       const activities = activitiesRes.ok ? await activitiesRes.json().catch(() => []) : [];
-      const wellness = wellnessRes.ok ? await wellnessRes.json().catch(() => []) : [];
 
       return res.json({
         mode: 'live',
@@ -355,7 +434,7 @@ async function startServer() {
         athlete,
         events,
         activities,
-        wellness,
+        wellness: [],
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unknown error syncing with Intervals.icu';
@@ -393,6 +472,27 @@ async function startServer() {
           { headers }
         ),
       ]);
+
+      if (detailRes.status === 401 || streamsRes.status === 401) {
+        oauthSession = null;
+        return res.status(401).json({
+          code: 'REVOKED',
+          error: 'Your Intervals.icu access was revoked or expired.',
+        });
+      }
+
+      const rateLimitedRes =
+        detailRes.status === 429 ? detailRes : streamsRes.status === 429 ? streamsRes : null;
+      if (rateLimitedRes) {
+        const retryAfter = rateLimitedRes.headers.get('retry-after');
+        if (retryAfter) {
+          res.setHeader('Retry-After', retryAfter);
+        }
+        return res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: 'Intervals.icu rate limit reached.',
+        });
+      }
 
       const activity = detailRes.ok ? await detailRes.json().catch(() => null) : null;
       const streams = streamsRes.ok ? await streamsRes.json().catch(() => null) : null;

@@ -64,13 +64,27 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
     setSelectedStep(workout.steps[0] || null);
   }, [workout.id, workout.steps]);
 
-  const handleSwipeStart = (x: number, y: number) => {
-    if (!onSwipePrev && !onSwipeNext) return;
+  const handleSwipeStart = (x: number, y: number, target?: EventTarget | null) => {
+    if (isLandscapeChart || (!onSwipePrev && !onSwipeNext)) {
+      swipeStartRef.current = null;
+      return;
+    }
+    // Do not start a card swipe when interacting with the workout chart area
+    if (
+      target instanceof Element &&
+      target.closest('svg, [data-chart-area="true"], [data-no-card-swipe="true"]')
+    ) {
+      swipeStartRef.current = null;
+      return;
+    }
     swipeStartRef.current = { x, y };
   };
 
   const handleSwipeEnd = (x: number, y: number) => {
-    if (!swipeStartRef.current) return;
+    if (isLandscapeChart || !swipeStartRef.current) {
+      swipeStartRef.current = null;
+      return;
+    }
     const deltaX = x - swipeStartRef.current.x;
     const deltaY = y - swipeStartRef.current.y;
     swipeStartRef.current = null;
@@ -116,7 +130,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
     <div
       onTouchStart={(e) => {
         if (e.touches[0]) {
-          handleSwipeStart(e.touches[0].clientX, e.touches[0].clientY);
+          handleSwipeStart(e.touches[0].clientX, e.touches[0].clientY, e.target);
         }
       }}
       onTouchEnd={(e) => {
@@ -124,7 +138,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
           handleSwipeEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY);
         }
       }}
-      onMouseDown={(e) => handleSwipeStart(e.clientX, e.clientY)}
+      onMouseDown={(e) => handleSwipeStart(e.clientX, e.clientY, e.target)}
       onMouseUp={(e) => handleSwipeEnd(e.clientX, e.clientY)}
       className={`rounded-2xl border shadow-xl overflow-hidden text-xs ${
         isLight
@@ -391,6 +405,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
       {/* Planned Pace-Time Chart — Shown ONLY for Running workouts */}
       {workout.sport === 'Run' && workout.steps.length > 0 && (
         <div
+          data-chart-area="true"
           className={`px-3.5 pt-3 pb-3.5 ${
             isLight ? 'bg-slate-50/70' : 'bg-[#151821]'
           }`}

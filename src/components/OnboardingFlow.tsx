@@ -44,7 +44,12 @@ interface OnboardingFlowProps {
   availableLanguages: LocaleMeta[];
   onSyncLanguagesFromGitHub: () => Promise<number>;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
-  onSuccessLogin: (athleteName: string, email: string, accessToken?: string) => void;
+  onSuccessLogin: (
+    athleteName: string,
+    email: string,
+    accessToken?: string,
+    avatarUrl?: string
+  ) => void;
 }
 
 export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
@@ -117,6 +122,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         if (data?.accessToken) {
           const athleteName = data.athleteName || 'Intervals.icu Athlete';
           const athleteId = data.athleteId || '0';
+          const athleteAvatarUrl = data.athleteAvatarUrl || '';
           try {
             localStorage.setItem(
               'intervals_icu_oauth_token_v5',
@@ -124,6 +130,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
                 accessToken: data.accessToken,
                 athleteName,
                 athleteId,
+                athleteAvatarUrl,
                 savedAt: new Date().toISOString(),
               })
             );
@@ -131,7 +138,12 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             // ignore
           }
           setIsOpeningOAuth(false);
-          onSuccessLogin(athleteName, `ID: ${athleteId} (OAuth 2.0)`, data.accessToken);
+          onSuccessLogin(
+            athleteName,
+            `ID: ${athleteId} (OAuth 2.0)`,
+            data.accessToken,
+            athleteAvatarUrl
+          );
         }
       } catch {
         // ignore

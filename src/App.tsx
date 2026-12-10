@@ -54,13 +54,23 @@ import { IntervalsWebLoginSheet } from './components/IntervalsWebLoginSheet';
 import { OnboardingFlow, OnboardingStep } from './components/OnboardingFlow';
 import { useLocalization } from './i18n/useTranslation';
 import {
+  clearRateLimitBackoff,
   closeNativeOAuthBrowser,
   exchangeNativePkceCode,
+  extractSafeAvatarUrl,
+  formatBackoffDuration,
+  getRateLimitRemainingMs,
+  IntervalsApiError,
   isStandaloneCapacitorApk,
+  parseRetryAfterSeconds,
+  recordRateLimitBackoff,
   syncIntervalsDirect,
 } from './utils/intervalsClient';
-import { scheduleUpcomingWorkoutNotifications } from './utils/notifications';
-import { triggerHaptic } from './utils/haptics';
+import {
+  cancelScheduledWorkoutNotifications,
+  scheduleUpcomingWorkoutNotifications,
+} from './utils/notifications';
+import { triggerHaptic, triggerSystemClickSound } from './utils/haptics';
 import {
   notifyDetailViewOpen,
   requestNativeChartLandscape,
@@ -299,6 +309,9 @@ export default function App() {
               ? `ID: ${oauthData.athleteId} (OAuth 2.0)`
               : parsed.athleteEmail || 'OAuth 2.0 Connected'
             : parsed.athleteEmail || '',
+          athleteAvatarUrl: hasOAuth
+            ? oauthData.athleteAvatarUrl || parsed.athleteAvatarUrl || ''
+            : parsed.athleteAvatarUrl || '',
         };
       }
 
@@ -312,6 +325,7 @@ export default function App() {
           athleteEmail: oauthData.athleteId
             ? `ID: ${oauthData.athleteId} (OAuth 2.0)`
             : 'OAuth 2.0 Connected',
+          athleteAvatarUrl: oauthData.athleteAvatarUrl || '',
         };
       }
     } catch {
@@ -412,9 +426,11 @@ export default function App() {
   );
   const manualDeviceModeRef = useRef<boolean>(false);
   const isTabletLandscape = deviceMode === 'tablet-landscape';
+  const isTabletDevice =
+    deviceMode === 'tablet-portrait' || deviceMode === 'tablet-landscape';
   const isPhoneLandscapeChart = Boolean(
     selectedItem &&
-      !isTabletLandscape &&
+      !isTabletDevice &&
       (isChartMaximized || isPhonePhysicalLandscape || deviceMode === 'phone-landscape')
   );
 
@@ -525,6 +541,7 @@ export default function App() {
   useEffect(() => {
     if (!settings.isLoggedIn) {
       setScheduledDigestCount(0);
+      cancelScheduledWorkoutNotifications().catch(() => {});
       return;
     }
     let cancelled = false;
@@ -592,9 +609,81 @@ export default function App() {
     lastSyncedAtRef.current = syncState.lastSyncedAt;
   }, [syncState.lastSyncedAt]);
 
+  const clearSessionAndSignOut = useCallback(
+    (reasonToast?: string) => {
+      if (!isStandaloneCapacitorApk()) {
+        fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      }
+      try {
+        localStorage.removeItem(OAUTH_TOKEN_STORAGE_KEY);
+        localStorage.removeItem(LIVE_CACHE_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      clearRateLimitBackoff();
+      cancelScheduledWorkoutNotifications().catch(() => {});
+      const emptyPayload: LiveIntervalsPayload = {
+        athlete: null,
+        events: [],
+        activities: [],
+        wellness: [],
+      };
+      livePayloadRef.current = emptyPayload;
+      setLivePayload(emptyPayload);
+      lastSyncedAtRef.current = '';
+      setSelectedItem(null);
+      setSyncState((prev) => ({
+        ...prev,
+        lastSyncedAt: '',
+        isSyncing: false,
+        athleteName: '',
+        syncError: reasonToast || null,
+      }));
+      setOnboardingStep(3);
+      setSettingsSubMenu(null);
+      setActiveSection('calendar');
+      handleUpdateSettings({
+        isLoggedIn: false,
+        hasAcceptedTerms: true,
+        hasCompletedOnboarding: false,
+        athleteName: '',
+        athleteEmail: '',
+        athleteAvatarUrl: '',
+      });
+      if (reasonToast) {
+        setSyncToast(reasonToast);
+      }
+    },
+    [handleUpdateSettings]
+  );
+
+  // Honour OAuth revocation triggered from any API request (e.g., activity streams)
+  useEffect(() => {
+    const handleRevokedEvent = () => {
+      clearSessionAndSignOut(
+        'Intervals.icu access was revoked or expired. Please sign in again.'
+      );
+    };
+    window.addEventListener('intervals-auth-revoked', handleRevokedEvent);
+    return () => {
+      window.removeEventListener('intervals-auth-revoked', handleRevokedEvent);
+    };
+  }, [clearSessionAndSignOut]);
+
   const performSync = useCallback(
     async (isManualForceCollect: boolean, explicitToken?: string) => {
       if (isSyncingRef.current) return;
+
+      // Respect active HTTP 429 rate-limit cooldown window before issuing network requests
+      const rateLimitRemainingMs = getRateLimitRemainingMs();
+      if (rateLimitRemainingMs > 0) {
+        if (isManualForceCollect) {
+          setSyncToast(
+            `Intervals.icu rate limit active — try again in ${formatBackoffDuration(rateLimitRemainingMs)}.`
+          );
+        }
+        return;
+      }
 
       let storedToken = explicitToken || '';
       if (!storedToken) {
@@ -655,6 +744,27 @@ export default function App() {
             }),
           }).catch(() => null);
 
+          if (response && (response.status === 401 || response.status === 403)) {
+            const errData = await response.json().catch(() => ({}));
+            if (response.status === 401 || errData?.code === 'REVOKED') {
+              throw new IntervalsApiError(
+                'REVOKED',
+                response.status,
+                'Your Intervals.icu access was revoked or expired. Please sign in again.'
+              );
+            }
+          }
+
+          if (response && response.status === 429) {
+            const retryAfterSec = parseRetryAfterSeconds(response.headers.get('Retry-After'));
+            throw new IntervalsApiError(
+              'RATE_LIMITED',
+              429,
+              'Intervals.icu rate limit reached. Backing off automatically.',
+              retryAfterSec
+            );
+          }
+
           if (response && response.ok) {
             const data = await response.json().catch(() => ({}));
             if (data.mode === 'live') {
@@ -674,6 +784,7 @@ export default function App() {
         }
 
         if (liveResult) {
+          clearRateLimitBackoff();
           const data = liveResult;
           const prevPayload = livePayloadRef.current;
           const incomingPayload: LiveIntervalsPayload = {
@@ -696,14 +807,23 @@ export default function App() {
             // ignore
           }
 
-          if (data.athlete?.name) {
-            handleUpdateSettings({
+          if (data.athlete) {
+            const syncedAvatar = extractSafeAvatarUrl(data.athlete);
+            const partial: Partial<AppSettings> = {
               isLoggedIn: true,
-              athleteName: String(data.athlete.name),
-              athleteEmail: data.athlete.email
+            };
+            if (data.athlete.name) {
+              partial.athleteName = String(data.athlete.name);
+              partial.athleteEmail = data.athlete.email
                 ? String(data.athlete.email)
-                : `Athlete #${data.athlete.id || '0'}`,
-            });
+                : `Athlete #${data.athlete.id || '0'}`;
+            }
+            if (syncedAvatar) {
+              partial.athleteAvatarUrl = syncedAvatar;
+            }
+            if (partial.athleteName || partial.athleteAvatarUrl) {
+              handleUpdateSettings(partial);
+            }
           }
 
           setSyncState((prev) => ({
@@ -738,7 +858,31 @@ export default function App() {
             );
           }
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof IntervalsApiError && err.code === 'REVOKED') {
+          clearSessionAndSignOut(
+            'Intervals.icu access was revoked or expired. Please sign in again.'
+          );
+          return;
+        }
+
+        if (err instanceof IntervalsApiError && err.code === 'RATE_LIMITED') {
+          const waitMs = recordRateLimitBackoff(err.retryAfterSec);
+          const backoffNextIso = new Date(Date.now() + waitMs).toISOString();
+          setSyncState((prev) => ({
+            ...prev,
+            isSyncing: false,
+            nextAutoSyncAt: backoffNextIso,
+            syncError: `Rate limit reached. Backing off for ${formatBackoffDuration(waitMs)}.`,
+          }));
+          if (isManualForceCollect) {
+            setSyncToast(
+              `Intervals.icu rate limit reached — backing off for ${formatBackoffDuration(waitMs)}.`
+            );
+          }
+          return;
+        }
+
         const intervalMs = autoSyncIntervalMs || 24 * 60 * 60 * 1000;
         const nextIso = new Date(Date.now() + intervalMs).toISOString();
         setSyncState((prev) => ({
@@ -753,14 +897,19 @@ export default function App() {
         isSyncingRef.current = false;
       }
     },
-    [settings.lookaheadDays, autoSyncIntervalMs, handleUpdateSettings]
+    [settings.lookaheadDays, autoSyncIntervalMs, handleUpdateSettings, clearSessionAndSignOut]
   );
 
   const handledOAuthCodeRef = useRef<string | null>(null);
 
   // Listen for OAuth 2.0 Web Browser Login popup completion OR Android APK Deep-Link (`intervalscompanion://oauth/callback?code=...`)
   useEffect(() => {
-    const completeOAuthLogin = (name: string, athleteId: string, accessToken: string) => {
+    const completeOAuthLogin = (
+      name: string,
+      athleteId: string,
+      accessToken: string,
+      avatarUrl?: string
+    ) => {
       if (!accessToken) return;
       try {
         localStorage.setItem(
@@ -769,6 +918,7 @@ export default function App() {
             accessToken,
             athleteName: name,
             athleteId,
+            athleteAvatarUrl: avatarUrl || '',
             savedAt: new Date().toISOString(),
           })
         );
@@ -782,7 +932,9 @@ export default function App() {
         hasCompletedOnboarding: true,
         athleteName: name,
         athleteEmail: `Athlete #${athleteId}`,
+        ...(avatarUrl ? { athleteAvatarUrl: avatarUrl } : {}),
       });
+      clearRateLimitBackoff();
       setShowWebLoginSheet(false);
       setActiveSection('calendar');
       setWeekOffset(0);
@@ -796,7 +948,8 @@ export default function App() {
         const name = event.data?.athleteName || 'Intervals.icu Athlete';
         const athleteId = event.data?.athleteId || '0';
         const accessToken = event.data?.accessToken || '';
-        completeOAuthLogin(name, athleteId, accessToken);
+        const avatarUrl = event.data?.athleteAvatarUrl || '';
+        completeOAuthLogin(name, athleteId, accessToken, avatarUrl);
       }
     };
 
@@ -815,7 +968,12 @@ export default function App() {
       try {
         setSyncToast('Completing Intervals.icu sign-in...');
         const exchanged = await exchangeNativePkceCode(code, state);
-        completeOAuthLogin(exchanged.athleteName, exchanged.athleteId, exchanged.accessToken);
+        completeOAuthLogin(
+          exchanged.athleteName,
+          exchanged.athleteId,
+          exchanged.accessToken,
+          exchanged.athleteAvatarUrl
+        );
       } catch (err) {
         setSyncToast(
           err instanceof Error ? err.message : 'OAuth token exchange failed.'
@@ -908,7 +1066,7 @@ export default function App() {
         return;
       }
       setSyncClockTick((n) => n + 1);
-      if (isSyncingRef.current || !canAutoSyncOnCurrentNetwork()) {
+      if (isSyncingRef.current || !canAutoSyncOnCurrentNetwork() || getRateLimitRemainingMs() > 0) {
         return;
       }
       const lastMs = getLatestSyncedTimestampMs();
@@ -1102,9 +1260,13 @@ export default function App() {
       const target = container.querySelector<HTMLElement>(
         `[data-day-pill="${selectedDayDate}"]`
       );
-      if (target) {
+      if (target && container.scrollWidth > container.clientWidth) {
+        const containerRect = container.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const targetOffsetInScroll =
+          targetRect.left - containerRect.left + container.scrollLeft;
         const scrollLeft =
-          target.offsetLeft - container.clientWidth / 2 + target.offsetWidth / 2;
+          targetOffsetInScroll - container.clientWidth / 2 + targetRect.width / 2;
         container.scrollTo({
           left: Math.max(0, scrollLeft),
           behavior: 'smooth',
@@ -1349,9 +1511,20 @@ export default function App() {
     handleBackNavigationRef.current = handleBackNavigation;
   }, [handleBackNavigation]);
 
-  // Global delegated haptic feedback for all interactive buttons (Back arrows, Settings rows, Day pills, Week arrows, Tabs, Cards)
+  // Global delegated haptic feedback & native Android system click sound for all interactive controls
   useEffect(() => {
     if (typeof document === 'undefined') return;
+    const interactiveSelector =
+      'button, a, [role="button"], input[type="checkbox"], input[type="radio"], select';
+
+    const handleGlobalClickSound = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      const interactive = target.closest(interactiveSelector) as HTMLElement | null;
+      if (!interactive || (interactive as HTMLButtonElement).disabled) return;
+      triggerSystemClickSound();
+    };
+
     const handleGlobalClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
@@ -1361,8 +1534,14 @@ export default function App() {
       if (!interactive || (interactive as HTMLButtonElement).disabled) return;
       triggerHaptic('light');
     };
+
+    document.addEventListener('click', handleGlobalClickSound, {
+      passive: true,
+      capture: true,
+    });
     document.addEventListener('click', handleGlobalClick, { passive: true });
     return () => {
+      document.removeEventListener('click', handleGlobalClickSound, { capture: true });
       document.removeEventListener('click', handleGlobalClick);
     };
   }, []);
@@ -1528,14 +1707,16 @@ export default function App() {
               availableLanguages={availableLanguages}
               onSyncLanguagesFromGitHub={syncLanguagesFromGitHub}
               onUpdateSettings={handleUpdateSettings}
-              onSuccessLogin={(athleteName, email, accessToken) => {
+              onSuccessLogin={(athleteName, email, accessToken, avatarUrl) => {
                 handleUpdateSettings({
                   isLoggedIn: true,
                   hasAcceptedTerms: true,
                   hasCompletedOnboarding: true,
                   athleteName,
                   athleteEmail: email,
+                  ...(avatarUrl ? { athleteAvatarUrl: avatarUrl } : {}),
                 });
+                clearRateLimitBackoff();
                 setActiveSection('calendar');
                 setWeekOffset(0);
                 setSelectedDayDate(toLocalIsoDate(new Date()));
@@ -1608,19 +1789,21 @@ export default function App() {
                     isLight={isLight}
                     t={t}
                     isLandscapeChart={isPhoneLandscapeChart}
-                    onToggleLandscapeChart={handleToggleLandscapeChart}
+                    onToggleLandscapeChart={
+                      isTabletDevice ? undefined : handleToggleLandscapeChart
+                    }
                     onClose={() => {
                       setIsChartMaximized(false);
                       setSelectedItem(null);
                       setShowFloatingBottomBar(true);
                     }}
                     onSwipePrev={
-                      activeFeedItems.length > 1
+                      !isPhoneLandscapeChart && activeFeedItems.length > 1
                         ? () => handleStepActiveItem(-1)
                         : undefined
                     }
                     onSwipeNext={
-                      activeFeedItems.length > 1
+                      !isPhoneLandscapeChart && activeFeedItems.length > 1
                         ? () => handleStepActiveItem(1)
                         : undefined
                     }
@@ -1632,19 +1815,21 @@ export default function App() {
                     isLight={isLight}
                     t={t}
                     isLandscapeChart={isPhoneLandscapeChart}
-                    onToggleLandscapeChart={handleToggleLandscapeChart}
+                    onToggleLandscapeChart={
+                      isTabletDevice ? undefined : handleToggleLandscapeChart
+                    }
                     onClose={() => {
                       setIsChartMaximized(false);
                       setSelectedItem(null);
                       setShowFloatingBottomBar(true);
                     }}
                     onSwipePrev={
-                      activeFeedItems.length > 1
+                      !isPhoneLandscapeChart && activeFeedItems.length > 1
                         ? () => handleStepActiveItem(-1)
                         : undefined
                     }
                     onSwipeNext={
-                      activeFeedItems.length > 1
+                      !isPhoneLandscapeChart && activeFeedItems.length > 1
                         ? () => handleStepActiveItem(1)
                         : undefined
                     }
@@ -1678,30 +1863,7 @@ export default function App() {
                 onUpdateSettings={handleUpdateSettings}
                 onOpenWebLogin={() => setShowWebLoginSheet(true)}
                 onLogout={() => {
-                  fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-                  try {
-                    localStorage.removeItem(OAUTH_TOKEN_STORAGE_KEY);
-                    localStorage.removeItem(LIVE_CACHE_STORAGE_KEY);
-                  } catch {
-                    // ignore
-                  }
-                  setLivePayload({ athlete: null, events: [], activities: [], wellness: [] });
-                  setSyncState((prev) => ({
-                    ...prev,
-                    lastSyncedAt: '',
-                    isSyncing: false,
-                    athleteName: '',
-                  }));
-                  setOnboardingStep(3);
-                  setSettingsSubMenu(null);
-                  setActiveSection('calendar');
-                  handleUpdateSettings({
-                    isLoggedIn: false,
-                    hasAcceptedTerms: true,
-                    hasCompletedOnboarding: false,
-                    athleteName: '',
-                    athleteEmail: '',
-                  });
+                  clearSessionAndSignOut();
                   scrollToTop();
                 }}
               />
@@ -1955,8 +2117,9 @@ export default function App() {
                   {/* Compact 7-Day Selector Strip */}
                   <div
                     ref={dayStripRef}
-                    className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5 scroll-smooth"
+                    className="overflow-x-auto no-scrollbar pt-0.5 scroll-smooth"
                   >
+                    <div className="flex items-center gap-1.5 w-max mx-auto">
                     <button
                       type="button"
                       data-day-pill="ALL"
@@ -2018,6 +2181,7 @@ export default function App() {
                         </button>
                       );
                     })}
+                    </div>
                   </div>
                 </div>
 
@@ -2416,14 +2580,16 @@ export default function App() {
         {showWebLoginSheet && (
           <IntervalsWebLoginSheet
             defaultEmail={settings.athleteEmail}
-            onSuccessLogin={(athleteName, email, accessToken) => {
+            onSuccessLogin={(athleteName, email, accessToken, avatarUrl) => {
               handleUpdateSettings({
                 isLoggedIn: true,
                 hasAcceptedTerms: true,
                 hasCompletedOnboarding: true,
                 athleteName,
                 athleteEmail: email,
+                ...(avatarUrl ? { athleteAvatarUrl: avatarUrl } : {}),
               });
+              clearRateLimitBackoff();
               setShowWebLoginSheet(false);
               setWeekOffset(0);
               setSelectedDayDate(toLocalIsoDate(new Date()));

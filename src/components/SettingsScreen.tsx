@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -53,10 +53,10 @@ const GITHUB_REPO_URL =
 const PLAY_STORE_PACKAGE_ID = 'icu.intervals.companion';
 const PLAY_STORE_WEB_URL = `https://play.google.com/store/apps/details?id=${PLAY_STORE_PACKAGE_ID}`;
 const SUPPORT_EMAIL = 'inbox@miltt.net';
-const APP_VERSION_STR = import.meta.env.VITE_APP_VERSION || '1.3.0';
+const APP_VERSION_STR = import.meta.env.VITE_APP_VERSION || '1.4.0';
 const APP_BUILD_NUM = import.meta.env.VITE_BUILD_NUMBER
   ? `Build #${import.meta.env.VITE_BUILD_NUMBER}`
-  : 'Build 2026.11';
+  : 'Build 2026.12';
 const APP_BUILD_VERSION = `v${APP_VERSION_STR} (${APP_BUILD_NUM})`;
 
 const FAQ_ITEMS = [
@@ -130,6 +130,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState<boolean>(false);
   const [openFaqId, setOpenFaqId] = useState<string | null>('oauth-sync');
+  const [avatarLoadError, setAvatarLoadError] = useState<boolean>(false);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [settings.athleteAvatarUrl]);
+
   const effectiveSubMenu: SettingsSubMenu = isTabletLandscape
     ? activeSubMenu || 'account'
     : activeSubMenu;
@@ -512,27 +518,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   About, Help &amp; FAQ
                 </div>
                 <div className={subTextClass}>
-                  How OAuth sync works · Rate &amp; Share · {APP_BUILD_VERSION}
+                  How OAuth sync works · Rate &amp; Share
                 </div>
               </div>
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
 
-          {/* Log Out & Build Version inside Left Pane when in Tablet Landscape */}
+          {/* Build Version inside Left Pane when in Tablet Landscape */}
           {isTabletLandscape && (
-            <div className="pt-3 flex flex-col items-center justify-center text-center gap-2">
-              {settings.isLoggedIn && (
-                <button
-                  type="button"
-                  onClick={() => setShowLogoutConfirm(true)}
-                  className="w-full py-2.5 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{t('settings.account.logout')}</span>
-                </button>
-              )}
-
+            <div className="pt-3 flex flex-col items-center justify-center text-center">
               <div className="text-[11px] font-mono text-slate-500">
                 Intervals Companion · {APP_BUILD_VERSION}
               </div>
@@ -574,9 +569,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white font-bold text-sm shrink-0">
-                    {settings.athleteName.charAt(0).toUpperCase()}
-                  </div>
+                  {settings.athleteAvatarUrl && !avatarLoadError ? (
+                    <img
+                      src={settings.athleteAvatarUrl}
+                      alt={settings.athleteName || 'Athlete'}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarLoadError(true)}
+                      className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-700/60"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white font-bold text-sm shrink-0">
+                      {(settings.athleteName || 'A').charAt(0).toUpperCase()}
+                    </div>
+                  )}
                   <div className="min-w-0">
                     <div className="text-xs sm:text-sm font-bold truncate">
                       {settings.athleteName}
@@ -1234,20 +1239,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       </div>
       </div>
 
-      {/* BOTTOM FOOTER: Centralized Log Out Button + Build Version (Only on Portrait main Settings menu) */}
+      {/* BOTTOM FOOTER: Build Version (Only on Portrait main Settings menu) */}
       {activeSubMenu === null && !isTabletLandscape && (
-        <div className="pt-4 flex flex-col items-center justify-center text-center gap-2.5">
-          {settings.isLoggedIn && (
-            <button
-              type="button"
-              onClick={() => setShowLogoutConfirm(true)}
-              className="px-5 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>{t('settings.account.logout')}</span>
-            </button>
-          )}
-
+        <div className="pt-4 flex flex-col items-center justify-center text-center">
           <div className="text-[11px] font-mono text-slate-500">
             Intervals Companion · {APP_BUILD_VERSION}
           </div>

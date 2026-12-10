@@ -2,6 +2,7 @@ export type HapticStyle = 'light' | 'medium' | 'heavy';
 
 interface AndroidHapticsBridge {
   trigger?: (style: string) => void;
+  playClickSound?: () => void;
 }
 
 declare global {
@@ -11,6 +12,32 @@ declare global {
 }
 
 let lastHapticTimestamp = 0;
+let lastClickSoundTimestamp = 0;
+
+/**
+ * Plays Android's native system tap sound (`SoundEffectConstants.CLICK`) via MainActivity.
+ * Automatically obeys the user's Android "Tap and click sounds" setting and Silent/Vibrate mode.
+ */
+export function triggerSystemClickSound(): void {
+  if (typeof window === 'undefined') return;
+
+  const now = performance.now();
+  if (now - lastClickSoundTimestamp < 35) {
+    return;
+  }
+  lastClickSoundTimestamp = now;
+
+  try {
+    if (
+      window.AndroidHaptics &&
+      typeof window.AndroidHaptics.playClickSound === 'function'
+    ) {
+      window.AndroidHaptics.playClickSound();
+    }
+  } catch {
+    // Ignore on non-Android web runtimes
+  }
+}
 
 /**
  * Triggers native Android LRA haptic feedback (via MainActivity JavascriptInterface)

@@ -24,7 +24,10 @@ import {
 } from '../utils/formatters';
 import {
   fetchActivityStreamsDirect,
+  getRateLimitRemainingMs,
   isStandaloneCapacitorApk,
+  parseRetryAfterSeconds,
+  recordRateLimitBackoff,
 } from '../utils/intervalsClient';
 
 interface CompletedActivityDetailProps {
@@ -95,9 +98,15 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const handleSwipeStart = (clientX: number, clientY: number, target?: EventTarget | null) => {
-    if (!onSwipePrev && !onSwipeNext) return;
-    // Do not start a card swipe if the user is scrubbing an interactive SVG chart
-    if (target instanceof Element && target.closest('svg')) {
+    if (isLandscapeChart || (!onSwipePrev && !onSwipeNext)) {
+      swipeStartRef.current = null;
+      return;
+    }
+    // Do not start a card swipe if the user is scrubbing an interactive chart or scrolling a wide table
+    if (
+      target instanceof Element &&
+      target.closest('svg, [data-chart-area="true"], [data-no-card-swipe="true"]')
+    ) {
       swipeStartRef.current = null;
       return;
     }
@@ -105,7 +114,10 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
   };
 
   const handleSwipeEnd = (clientX: number, clientY: number) => {
-    if (!swipeStartRef.current) return;
+    if (isLandscapeChart || !swipeStartRef.current) {
+      swipeStartRef.current = null;
+      return;
+    }
     const deltaX = clientX - swipeStartRef.current.x;
     const deltaY = clientY - swipeStartRef.current.y;
     swipeStartRef.current = null;
@@ -146,6 +158,10 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
         let rawActivityDetail: Record<string, unknown> | null = null;
         let rawStreams: Array<{ type: string; data: unknown[] }> = [];
 
+        if (getRateLimitRemainingMs() > 0) {
+          return;
+        }
+
         if (isStandaloneCapacitorApk() && accessToken) {
           const directData = await fetchActivityStreamsDirect(accessToken, activity.id);
           rawActivityDetail = directData.activity;
@@ -159,6 +175,14 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
             `/api/intervals/activity/${encodeURIComponent(activity.id)}/streams`,
             { headers }
           ).catch(() => null);
+          if (res && res.status === 401) {
+            window.dispatchEvent(new Event('intervals-auth-revoked'));
+            return;
+          }
+          if (res && res.status === 429) {
+            recordRateLimitBackoff(parseRetryAfterSeconds(res.headers.get('Retry-After')));
+            return;
+          }
           if (res && res.ok) {
             const data = await res.json().catch(() => null);
             if (data?.activity && typeof data.activity === 'object') {
@@ -992,6 +1016,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
 
           {/* 5-Track Synchronized Telemetry Stack */}
           <div
+            data-chart-area="true"
             className="relative select-none touch-pan-y cursor-crosshair"
             onMouseMove={handlePointerMove}
             onTouchMove={handleTouchMove}
@@ -1217,7 +1242,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
                 </div>
               </div>
 
-              <div className="flex items-stretch">
+              <div data-chart-area="true" className="flex items-stretch">
                 <div className="w-14 shrink-0 flex items-center pr-1.5">
                   <span className={`-rotate-90 text-[9px] w-3.5 text-center whitespace-nowrap ${labelColor}`}>
                     Pace/km
@@ -1433,7 +1458,7 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
               No structured interval splits recorded for this filter.
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div data-no-card-swipe="true" className="overflow-x-auto">
               <table className="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
                 <thead>
                   <tr

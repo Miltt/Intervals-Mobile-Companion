@@ -182,6 +182,15 @@ export function buildDayDigestMessage(
   };
 }
 
+export async function cancelScheduledWorkoutNotifications(): Promise<void> {
+  const plugin = getNativeLocalNotifications();
+  if (!plugin?.cancel) return;
+  const idsToCancel = Array.from({ length: DIGEST_MAX_DAYS }, (_, i) => ({
+    id: DIGEST_BASE_ID + i,
+  }));
+  await plugin.cancel({ notifications: idsToCancel }).catch(() => {});
+}
+
 export async function scheduleUpcomingWorkoutNotifications(params: {
   enabled: boolean;
   timeStr: string;
@@ -192,12 +201,7 @@ export async function scheduleUpcomingWorkoutNotifications(params: {
   const plugin = getNativeLocalNotifications();
 
   // Always clear previously scheduled digest IDs (10000..10025) first
-  if (plugin?.cancel) {
-    const idsToCancel = Array.from({ length: DIGEST_MAX_DAYS }, (_, i) => ({
-      id: DIGEST_BASE_ID + i,
-    }));
-    await plugin.cancel({ notifications: idsToCancel }).catch(() => {});
-  }
+  await cancelScheduledWorkoutNotifications();
 
   if (!enabled) return 0;
 

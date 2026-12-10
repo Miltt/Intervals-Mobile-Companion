@@ -15,7 +15,12 @@ import {
 
 interface IntervalsWebLoginSheetProps {
   defaultEmail?: string;
-  onSuccessLogin: (athleteName: string, email: string, accessToken?: string) => void;
+  onSuccessLogin: (
+    athleteName: string,
+    email: string,
+    accessToken?: string,
+    avatarUrl?: string
+  ) => void;
   onClose: () => void;
 }
 
@@ -64,6 +69,7 @@ export const IntervalsWebLoginSheet: React.FC<IntervalsWebLoginSheetProps> = ({
         const athleteName = event.data.athleteName || 'Intervals.icu Athlete';
         const accessToken = event.data.accessToken || '';
         const athleteId = event.data.athleteId || '0';
+        const athleteAvatarUrl = event.data.athleteAvatarUrl || '';
         if (accessToken) {
           try {
             localStorage.setItem(
@@ -72,6 +78,7 @@ export const IntervalsWebLoginSheet: React.FC<IntervalsWebLoginSheetProps> = ({
                 accessToken,
                 athleteName,
                 athleteId,
+                athleteAvatarUrl,
                 savedAt: new Date().toISOString(),
               })
             );
@@ -79,7 +86,12 @@ export const IntervalsWebLoginSheet: React.FC<IntervalsWebLoginSheetProps> = ({
             // ignore
           }
         }
-        onSuccessLogin(athleteName, `ID: ${athleteId} (OAuth 2.0)`, accessToken);
+        onSuccessLogin(
+          athleteName,
+          `ID: ${athleteId} (OAuth 2.0)`,
+          accessToken,
+          athleteAvatarUrl
+        );
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         setIsOpening(false);
         setOauthNotice(
@@ -103,6 +115,7 @@ export const IntervalsWebLoginSheet: React.FC<IntervalsWebLoginSheetProps> = ({
         if (data?.accessToken) {
           const athleteName = data.athleteName || 'Intervals.icu Athlete';
           const athleteId = data.athleteId || '0';
+          const athleteAvatarUrl = data.athleteAvatarUrl || '';
           try {
             localStorage.setItem(
               'intervals_icu_oauth_token_v5',
@@ -110,13 +123,19 @@ export const IntervalsWebLoginSheet: React.FC<IntervalsWebLoginSheetProps> = ({
                 accessToken: data.accessToken,
                 athleteName,
                 athleteId,
+                athleteAvatarUrl,
                 savedAt: new Date().toISOString(),
               })
             );
           } catch {
             // ignore
           }
-          onSuccessLogin(athleteName, `ID: ${athleteId} (OAuth 2.0)`, data.accessToken);
+          onSuccessLogin(
+            athleteName,
+            `ID: ${athleteId} (OAuth 2.0)`,
+            data.accessToken,
+            athleteAvatarUrl
+          );
         }
       } catch {
         // ignore
