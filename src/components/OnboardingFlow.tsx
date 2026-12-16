@@ -26,6 +26,7 @@ import {
   createNativePkceAuthorizeUrl,
   isStandaloneCapacitorApk,
   openNativeOAuthBrowser,
+  sanitizeHttpsAvatarUrl,
 } from '../utils/intervalsClient';
 
 const PRIVACY_POLICY_REPO_URL =
@@ -122,7 +123,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         if (data?.accessToken) {
           const athleteName = data.athleteName || 'Intervals.icu Athlete';
           const athleteId = data.athleteId || '0';
-          const athleteAvatarUrl = data.athleteAvatarUrl || '';
+          const athleteAvatarUrl = sanitizeHttpsAvatarUrl(data.athleteAvatarUrl);
           try {
             localStorage.setItem(
               'intervals_icu_oauth_token_v5',
@@ -155,6 +156,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   // Listen for OAUTH_AUTH_ERROR message in case popup encountered an error
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         setIsOpeningOAuth(false);
         setOauthNotice(

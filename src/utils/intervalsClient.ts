@@ -115,6 +115,25 @@ export interface OAuthExchangeResult {
 }
 
 /**
+ * Validates and normalizes an HTTPS avatar URL, blocking non-HTTPS schemes (e.g. javascript:, data:)
+ * and embedded credentials.
+ */
+export function sanitizeHttpsAvatarUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password) return '';
+    if (!parsed.hostname) return '';
+    return `https://${parsed.host}${parsed.pathname}${parsed.search}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Safely extracts an HTTPS avatar URL (e.g. Intervals.icu `profile_medium`) from an athlete payload.
  */
 export function extractSafeAvatarUrl(raw: unknown): string {
@@ -135,17 +154,8 @@ export function extractSafeAvatarUrl(raw: unknown): string {
   ];
 
   for (const val of candidates) {
-    if (typeof val !== 'string') continue;
-    const trimmed = val.trim();
-    if (!trimmed) continue;
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'https:') {
-        return parsed.toString();
-      }
-    } catch {
-      // ignore invalid URLs
-    }
+    const safeUrl = sanitizeHttpsAvatarUrl(val);
+    if (safeUrl) return safeUrl;
   }
   return '';
 }

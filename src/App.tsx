@@ -64,6 +64,7 @@ import {
   isStandaloneCapacitorApk,
   parseRetryAfterSeconds,
   recordRateLimitBackoff,
+  sanitizeHttpsAvatarUrl,
   syncIntervalsDirect,
 } from './utils/intervalsClient';
 import {
@@ -309,9 +310,11 @@ export default function App() {
               ? `ID: ${oauthData.athleteId} (OAuth 2.0)`
               : parsed.athleteEmail || 'OAuth 2.0 Connected'
             : parsed.athleteEmail || '',
-          athleteAvatarUrl: hasOAuth
-            ? oauthData.athleteAvatarUrl || parsed.athleteAvatarUrl || ''
-            : parsed.athleteAvatarUrl || '',
+          athleteAvatarUrl: sanitizeHttpsAvatarUrl(
+            hasOAuth
+              ? oauthData.athleteAvatarUrl || parsed.athleteAvatarUrl || ''
+              : parsed.athleteAvatarUrl || ''
+          ),
         };
       }
 
@@ -325,7 +328,7 @@ export default function App() {
           athleteEmail: oauthData.athleteId
             ? `ID: ${oauthData.athleteId} (OAuth 2.0)`
             : 'OAuth 2.0 Connected',
-          athleteAvatarUrl: oauthData.athleteAvatarUrl || '',
+          athleteAvatarUrl: sanitizeHttpsAvatarUrl(oauthData.athleteAvatarUrl),
         };
       }
     } catch {
@@ -911,6 +914,7 @@ export default function App() {
       avatarUrl?: string
     ) => {
       if (!accessToken) return;
+      const safeAvatarUrl = sanitizeHttpsAvatarUrl(avatarUrl);
       try {
         localStorage.setItem(
           OAUTH_TOKEN_STORAGE_KEY,
@@ -918,7 +922,7 @@ export default function App() {
             accessToken,
             athleteName: name,
             athleteId,
-            athleteAvatarUrl: avatarUrl || '',
+            athleteAvatarUrl: safeAvatarUrl,
             savedAt: new Date().toISOString(),
           })
         );
@@ -932,7 +936,7 @@ export default function App() {
         hasCompletedOnboarding: true,
         athleteName: name,
         athleteEmail: `Athlete #${athleteId}`,
-        ...(avatarUrl ? { athleteAvatarUrl: avatarUrl } : {}),
+        ...(safeAvatarUrl ? { athleteAvatarUrl: safeAvatarUrl } : {}),
       });
       clearRateLimitBackoff();
       setShowWebLoginSheet(false);
@@ -944,11 +948,12 @@ export default function App() {
     };
 
     const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         const name = event.data?.athleteName || 'Intervals.icu Athlete';
         const athleteId = event.data?.athleteId || '0';
         const accessToken = event.data?.accessToken || '';
-        const avatarUrl = event.data?.athleteAvatarUrl || '';
+        const avatarUrl = sanitizeHttpsAvatarUrl(event.data?.athleteAvatarUrl);
         completeOAuthLogin(name, athleteId, accessToken, avatarUrl);
       }
     };
@@ -1708,13 +1713,14 @@ export default function App() {
               onSyncLanguagesFromGitHub={syncLanguagesFromGitHub}
               onUpdateSettings={handleUpdateSettings}
               onSuccessLogin={(athleteName, email, accessToken, avatarUrl) => {
+                const safeAvatarUrl = sanitizeHttpsAvatarUrl(avatarUrl);
                 handleUpdateSettings({
                   isLoggedIn: true,
                   hasAcceptedTerms: true,
                   hasCompletedOnboarding: true,
                   athleteName,
                   athleteEmail: email,
-                  ...(avatarUrl ? { athleteAvatarUrl: avatarUrl } : {}),
+                  ...(safeAvatarUrl ? { athleteAvatarUrl: safeAvatarUrl } : {}),
                 });
                 clearRateLimitBackoff();
                 setActiveSection('calendar');
@@ -2581,13 +2587,14 @@ export default function App() {
           <IntervalsWebLoginSheet
             defaultEmail={settings.athleteEmail}
             onSuccessLogin={(athleteName, email, accessToken, avatarUrl) => {
+              const safeAvatarUrl = sanitizeHttpsAvatarUrl(avatarUrl);
               handleUpdateSettings({
                 isLoggedIn: true,
                 hasAcceptedTerms: true,
                 hasCompletedOnboarding: true,
                 athleteName,
                 athleteEmail: email,
-                ...(avatarUrl ? { athleteAvatarUrl: avatarUrl } : {}),
+                ...(safeAvatarUrl ? { athleteAvatarUrl: safeAvatarUrl } : {}),
               });
               clearRateLimitBackoff();
               setShowWebLoginSheet(false);

@@ -50,11 +50,11 @@ function extractSafeAvatarUrl(raw: unknown): string {
   for (const val of candidates) {
     if (typeof val !== 'string') continue;
     const trimmed = val.trim();
-    if (!trimmed) continue;
+    if (!trimmed || trimmed.length > 2048) continue;
     try {
       const parsed = new URL(trimmed);
-      if (parsed.protocol === 'https:') {
-        return parsed.toString();
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.hostname) {
+        return `https://${parsed.host}${parsed.pathname}${parsed.search}`;
       }
     } catch {
       // ignore

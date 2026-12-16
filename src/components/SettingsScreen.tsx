@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -33,6 +33,7 @@ import {
 } from '../types/settings';
 import { LocaleMeta } from '../i18n/useTranslation';
 import { requestNotificationPermission } from '../utils/notifications';
+import { sanitizeHttpsAvatarUrl } from '../utils/intervalsClient';
 
 export type SettingsSubMenu =
   | null
@@ -132,9 +133,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [openFaqId, setOpenFaqId] = useState<string | null>('oauth-sync');
   const [avatarLoadError, setAvatarLoadError] = useState<boolean>(false);
 
+  const safeAvatarUrl = useMemo(
+    () => sanitizeHttpsAvatarUrl(settings.athleteAvatarUrl),
+    [settings.athleteAvatarUrl]
+  );
+
   useEffect(() => {
     setAvatarLoadError(false);
-  }, [settings.athleteAvatarUrl]);
+  }, [safeAvatarUrl]);
 
   const effectiveSubMenu: SettingsSubMenu = isTabletLandscape
     ? activeSubMenu || 'account'
@@ -569,9 +575,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  {settings.athleteAvatarUrl && !avatarLoadError ? (
+                  {safeAvatarUrl && !avatarLoadError ? (
                     <img
-                      src={settings.athleteAvatarUrl}
+                      src={safeAvatarUrl}
                       alt={settings.athleteName || 'Athlete'}
                       referrerPolicy="no-referrer"
                       onError={() => setAvatarLoadError(true)}

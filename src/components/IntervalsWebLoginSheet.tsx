@@ -11,6 +11,7 @@ import {
   createNativePkceAuthorizeUrl,
   isStandaloneCapacitorApk,
   openNativeOAuthBrowser,
+  sanitizeHttpsAvatarUrl,
 } from '../utils/intervalsClient';
 
 interface IntervalsWebLoginSheetProps {
@@ -65,11 +66,12 @@ export const IntervalsWebLoginSheet: React.FC<IntervalsWebLoginSheetProps> = ({
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         const athleteName = event.data.athleteName || 'Intervals.icu Athlete';
         const accessToken = event.data.accessToken || '';
         const athleteId = event.data.athleteId || '0';
-        const athleteAvatarUrl = event.data.athleteAvatarUrl || '';
+        const athleteAvatarUrl = sanitizeHttpsAvatarUrl(event.data.athleteAvatarUrl);
         if (accessToken) {
           try {
             localStorage.setItem(
@@ -115,7 +117,7 @@ export const IntervalsWebLoginSheet: React.FC<IntervalsWebLoginSheetProps> = ({
         if (data?.accessToken) {
           const athleteName = data.athleteName || 'Intervals.icu Athlete';
           const athleteId = data.athleteId || '0';
-          const athleteAvatarUrl = data.athleteAvatarUrl || '';
+          const athleteAvatarUrl = sanitizeHttpsAvatarUrl(data.athleteAvatarUrl);
           try {
             localStorage.setItem(
               'intervals_icu_oauth_token_v5',
