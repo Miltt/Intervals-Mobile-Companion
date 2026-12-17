@@ -49,6 +49,9 @@ export interface WorkoutStepBlock {
   paceMinFormatted: string; // e.g. "3:20"
   paceMaxFormatted: string; // e.g. "3:42"
   paceMidSecPerKm: number;  // e.g. 211 for 3:31/km
+  paceFastSecPerKm?: number;
+  paceSlowSecPerKm?: number;
+  hasPaceTarget?: boolean;
   zone: TrainingZone;
   color: string;
 }
@@ -61,6 +64,9 @@ export interface WorkoutInstructionGroup {
     durationLabel: string;
     pctRangeLabel: string;
     paceRangeLabel: string;
+    paceFastSecPerKm?: number;
+    paceSlowSecPerKm?: number;
+    hasPaceTarget?: boolean;
     distanceLabel: string;
     zone: TrainingZone;
   }[];
@@ -85,6 +91,7 @@ export interface PlannedWorkout {
   distanceKm?: number;
   load?: number;
   intensityPct?: number;
+  thresholdPaceSecPerKm?: number;
   polarizationIndex?: number;
   complianceStatus: 'upcoming' | 'completed' | 'missed';
   compliancePct?: number;
@@ -186,6 +193,27 @@ export interface CompletedActivity {
   intervals: ActivityIntervalSplit[];
 }
 
+export type NoteAvailability = 'available' | 'limited' | 'unavailable';
+
+export interface CalendarNoteAttachment {
+  name: string;
+  url: string;
+}
+
+export interface CalendarNote {
+  id: string;
+  date: string; // YYYY-MM-DD (start date)
+  endDate: string; // YYYY-MM-DD (inclusive end date)
+  forWeek: boolean;
+  name: string;
+  description: string;
+  color: string; // Normalized #RRGGBB hex accent color
+  availability?: NoteAvailability;
+  hideFromFitnessChart?: boolean;
+  showOnFitnessLine?: boolean;
+  attachments?: CalendarNoteAttachment[];
+}
+
 export interface CalendarDay {
   date: string; // YYYY-MM-DD
   dayShort: string; // "Mon", "Tue", etc.
@@ -196,6 +224,7 @@ export interface CalendarDay {
   wellness?: WellnessMetrics;
   completedActivities: CompletedActivity[];
   scheduledWorkouts: PlannedWorkout[];
+  notes: CalendarNote[];
 }
 
 export interface WeekSummary {
@@ -226,6 +255,7 @@ export interface WeekSummary {
     load: number;
   }[];
   zoneFocusLabel: string; // e.g. "Base 0.74"
+  weekNotes: CalendarNote[];
   days: CalendarDay[];
 }
 

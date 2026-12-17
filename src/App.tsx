@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   CalendarDay,
+  CalendarNote,
   CompletedActivity,
   PlannedWorkout,
   SportType,
@@ -34,15 +35,21 @@ import {
 } from './types/settings';
 import {
   buildWeekForOffset,
+  formatPaceRangeForUnits,
   formatRelativeSyncTime,
   getMondayOfWeek,
   LiveIntervalsPayload,
   normalizeSport,
   toLocalIsoDate,
 } from './utils/formatters';
-import { CompletedActivityCard, PlannedWorkoutCard } from './components/CalendarCards';
+import {
+  CalendarNoteCard,
+  CompletedActivityCard,
+  PlannedWorkoutCard,
+} from './components/CalendarCards';
 import { PlannedWorkoutDetail } from './components/PlannedWorkoutDetail';
 import { CompletedActivityDetail } from './components/CompletedActivityDetail';
+import { CalendarNoteDetail } from './components/CalendarNoteDetail';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { KotlinExportModal } from './components/KotlinExportModal';
 import {
@@ -77,6 +84,14 @@ import {
   requestNativeChartLandscape,
   useIsPhonePhysicalLandscape,
 } from './utils/orientation';
+import {
+  buildWidgetSnapshot,
+  clearNativeWidgetSnapshot,
+  consumePendingWidgetAction,
+  parseWidgetActionPayload,
+  PendingWidgetAction,
+  syncNativeWidgetSnapshot,
+} from './utils/widgetBridge';
 
 const LIVE_CACHE_STORAGE_KEY = 'intervals_icu_companion_live_payload_v5';
 const OAUTH_TOKEN_STORAGE_KEY = 'intervals_icu_oauth_token_v5';
@@ -89,6 +104,7 @@ type FeedFilter = 'all' | 'scheduled' | 'completed';
 type SelectedItem =
   | { type: 'planned'; workout: PlannedWorkout }
   | { type: 'completed'; activity: CompletedActivity }
+  | { type: 'note'; note: CalendarNote }
   | null;
 
 function detectViewportDeviceMode(): DeviceViewportMode {
@@ -114,8 +130,12 @@ function getRecordDateIso(item: Record<string, unknown>): string {
 
 function getRecordSignature(item: Record<string, unknown>): string {
   return JSON.stringify({
+    category: item.category,
     name: item.name,
     start: item.start_date_local,
+    end: item.end_date_local,
+    for_week: item.for_week,
+    color: item.color,
     type: item.type,
     moving_time: item.moving_time,
     distance: item.distance,
@@ -179,6 +199,8 @@ function formatSyncSummaryToast(
     const cat = String(ev.category || 'WORKOUT').toUpperCase();
     return cat !== 'NOTE' && cat !== 'HOLIDAY' && cat !== 'SICK';
   };
+  const isNoteEvent = (ev: Record<string, unknown>) =>
+    String(ev.category || '').toUpperCase() === 'NOTE';
 
   const prevEventsInWindow = (prev.events || []).filter((ev) => {
     const d = getRecordDateIso(ev);
@@ -209,6 +231,34 @@ function formatSyncSummaryToast(
     if (!incomingEventKeys.has(key)) removedWorkouts++;
   }
 
+  // Track Calendar Note changes in the synced window
+  const prevNotesInWindow = (prev.events || []).filter((ev) => {
+    const d = getRecordDateIso(ev);
+    return d >= oldestIso && d <= newestIso && isNoteEvent(ev);
+  });
+  const incomingNoteEvents = (incoming.events || []).filter(isNoteEvent);
+  const prevNoteMap = new Map<string, string>();
+  for (const ev of prevNotesInWindow) {
+    prevNoteMap.set(getRecordKey(ev), getRecordSignature(ev));
+  }
+  let newNotes = 0;
+  let updatedNotes = 0;
+  const incomingNoteKeys = new Set<string>();
+  for (const ev of incomingNoteEvents) {
+    const key = getRecordKey(ev);
+    incomingNoteKeys.add(key);
+    const prevSig = prevNoteMap.get(key);
+    if (!prevSig) {
+      newNotes++;
+    } else if (prevSig !== getRecordSignature(ev)) {
+      updatedNotes++;
+    }
+  }
+  let removedNotes = 0;
+  for (const key of prevNoteMap.keys()) {
+    if (!incomingNoteKeys.has(key)) removedNotes++;
+  }
+
   const prevActsInWindow = (prev.activities || []).filter((act) => {
     const d = getRecordDateIso(act);
     return d >= oldestIso && d <= newestIso;
@@ -234,16 +284,22 @@ function formatSyncSummaryToast(
   const currentWeek = buildWeekForOffset(0, merged);
   let weekPlanned = 0;
   let weekCompleted = 0;
+  const weekNoteIds = new Set<string>(currentWeek.weekNotes.map((n) => n.id));
   for (const day of currentWeek.days) {
     weekPlanned += day.scheduledWorkouts.length;
     weekCompleted += day.completedActivities.length;
+    for (const n of day.notes) weekNoteIds.add(n.id);
   }
+  const weekNotesSuffix =
+    weekNoteIds.size > 0
+      ? ` & ${weekNoteIds.size} ${weekNoteIds.size === 1 ? 'note' : 'notes'}`
+      : '';
 
   const isFirstSync =
     (prev.events?.length || 0) === 0 && (prev.activities?.length || 0) === 0;
 
   if (isFirstSync) {
-    return `Initial sync complete · ${weekCompleted} done & ${weekPlanned} planned this week.`;
+    return `Initial sync complete · ${weekCompleted} done, ${weekPlanned} planned${weekNotesSuffix} this week.`;
   }
 
   const changeParts: string[] = [];
@@ -272,12 +328,25 @@ function formatSyncSummaryToast(
       `${removedWorkouts} removed ${removedWorkouts === 1 ? 'workout' : 'workouts'}`
     );
   }
-
-  if (changeParts.length > 0) {
-    return `Synced ${changeParts.join(', ')} · ${weekCompleted} done & ${weekPlanned} planned this week.`;
+  if (newNotes > 0) {
+    changeParts.push(`+${newNotes} new ${newNotes === 1 ? 'note' : 'notes'}`);
+  }
+  if (updatedNotes > 0) {
+    changeParts.push(
+      `${updatedNotes} updated ${updatedNotes === 1 ? 'note' : 'notes'}`
+    );
+  }
+  if (removedNotes > 0) {
+    changeParts.push(
+      `${removedNotes} removed ${removedNotes === 1 ? 'note' : 'notes'}`
+    );
   }
 
-  return `Up to date · ${weekCompleted} done & ${weekPlanned} planned this week.`;
+  if (changeParts.length > 0) {
+    return `Synced ${changeParts.join(', ')} · ${weekCompleted} done, ${weekPlanned} planned${weekNotesSuffix} this week.`;
+  }
+
+  return `Up to date · ${weekCompleted} done, ${weekPlanned} planned${weekNotesSuffix} this week.`;
 }
 
 export default function App() {
@@ -433,6 +502,7 @@ export default function App() {
     deviceMode === 'tablet-portrait' || deviceMode === 'tablet-landscape';
   const isPhoneLandscapeChart = Boolean(
     selectedItem &&
+      selectedItem.type !== 'note' &&
       !isTabletDevice &&
       (isChartMaximized || isPhonePhysicalLandscape || deviceMode === 'phone-landscape')
   );
@@ -540,6 +610,21 @@ export default function App() {
 
   const [scheduledDigestCount, setScheduledDigestCount] = useState<number>(0);
 
+  // Build snapshot from whatever training data the app currently has collected for the Android Home Screen Widget
+  const widgetSnapshot = useMemo(
+    () => buildWidgetSnapshot(multiWeeksRange, settings),
+    [multiWeeksRange, settings]
+  );
+
+  // Push latest snapshot to native Android widget storage whenever synced data or widget/theme/unit settings change
+  useEffect(() => {
+    if (!settings.isLoggedIn) {
+      clearNativeWidgetSnapshot();
+      return;
+    }
+    syncNativeWidgetSnapshot(widgetSnapshot);
+  }, [settings.isLoggedIn, widgetSnapshot]);
+
   // Schedule upcoming morning workout digest notifications whenever calendar data or notification settings update
   useEffect(() => {
     if (!settings.isLoggedIn) {
@@ -569,12 +654,16 @@ export default function App() {
     multiWeeksRange,
   ]);
 
-  // Dynamically discover all sport types actually present in the athlete's synced Intervals.icu account
+  // Dynamically discover all sport types (and Notes) actually present in the athlete's synced Intervals.icu account
   const discoveredSports: SportType[] = useMemo(() => {
     const found = new Set<SportType>();
     for (const ev of livePayload.events || []) {
       const cat = String(ev.category || 'WORKOUT').toUpperCase();
-      if (cat === 'NOTE' || cat === 'HOLIDAY' || cat === 'SICK') continue;
+      if (cat === 'NOTE') {
+        found.add('Note');
+        continue;
+      }
+      if (cat === 'HOLIDAY' || cat === 'SICK') continue;
       const s = normalizeSport(String(ev.type || 'Run'));
       if (s) found.add(s);
     }
@@ -582,15 +671,21 @@ export default function App() {
       const s = normalizeSport(String(act.type || 'Run'));
       if (s) found.add(s);
     }
+    if (activeWeek.weekNotes.length > 0) {
+      found.add('Note');
+    }
     for (const d of activeWeek.days) {
       for (const w of d.scheduledWorkouts) found.add(w.sport);
       for (const a of d.completedActivities) found.add(a.sport);
+      if (d.notes.length > 0) found.add('Note');
     }
     if (found.size === 0) {
       return CONFIGURABLE_SPORT_TYPES.map((m) => m.sport);
     }
     const knownOrder = CONFIGURABLE_SPORT_TYPES.map((m) => m.sport);
     return Array.from(found).sort((a, b) => {
+      if (a === 'Note' && b !== 'Note') return 1;
+      if (b === 'Note' && a !== 'Note') return -1;
       const idxA = knownOrder.indexOf(a);
       const idxB = knownOrder.indexOf(b);
       if (idxA !== -1 && idxB !== -1) return idxA - idxB;
@@ -598,7 +693,7 @@ export default function App() {
       if (idxB !== -1) return 1;
       return String(a).localeCompare(String(b));
     });
-  }, [livePayload.events, livePayload.activities, activeWeek.days]);
+  }, [livePayload.events, livePayload.activities, activeWeek.days, activeWeek.weekNotes]);
 
   // Effective sports shown on the calendar after applying the bottom-right Filter button
   const activeSportSet = useMemo(() => {
@@ -624,6 +719,7 @@ export default function App() {
         // ignore
       }
       clearRateLimitBackoff();
+      clearNativeWidgetSnapshot();
       cancelScheduledWorkoutNotifications().catch(() => {});
       const emptyPayload: LiveIntervalsPayload = {
         athlete: null,
@@ -1148,6 +1244,9 @@ export default function App() {
     };
   }, []);
 
+  const showNotesInFeed =
+    activeSportSet.has('Note') && (feedFilter === 'all' || feedFilter === 'scheduled');
+
   const allIncomingFiltered = useMemo(
     () =>
       multiWeeksRange.flatMap((w) =>
@@ -1160,6 +1259,55 @@ export default function App() {
     [multiWeeksRange, activeSportSet, todayIso]
   );
 
+  // Unified chronological Incoming items (upcoming workouts + upcoming notes when Notes filter is enabled)
+  const incomingEntries = useMemo(() => {
+    type IncomingEntry =
+      | { kind: 'planned'; sortDate: string; workout: PlannedWorkout }
+      | { kind: 'note'; sortDate: string; note: CalendarNote };
+
+    const entries: IncomingEntry[] = allIncomingFiltered.map((workout) => ({
+      kind: 'planned',
+      sortDate: workout.date,
+      workout,
+    }));
+
+    if (activeSportSet.has('Note')) {
+      const seenNotes = new Set<string>();
+      for (const w of multiWeeksRange) {
+        for (const n of w.weekNotes) {
+          if (n.endDate >= todayIso && !seenNotes.has(n.id)) {
+            seenNotes.add(n.id);
+            entries.push({
+              kind: 'note',
+              sortDate: n.date >= todayIso ? n.date : todayIso,
+              note: n,
+            });
+          }
+        }
+        for (const d of w.days) {
+          if (d.date < todayIso) continue;
+          for (const n of d.notes) {
+            if (!seenNotes.has(n.id)) {
+              seenNotes.add(n.id);
+              entries.push({
+                kind: 'note',
+                sortDate: d.date,
+                note: n,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return entries.sort((a, b) => {
+      if (a.sortDate !== b.sortDate) return a.sortDate.localeCompare(b.sortDate);
+      // Place workouts before notes on the same day, matching Calendar order
+      if (a.kind !== b.kind) return a.kind === 'planned' ? -1 : 1;
+      return 0;
+    });
+  }, [allIncomingFiltered, multiWeeksRange, activeSportSet, todayIso]);
+
   const visibleDays: CalendarDay[] = useMemo(() => {
     if (selectedDayDate === 'ALL') return activeWeek.days;
     return activeWeek.days.filter((d) => d.date === selectedDayDate);
@@ -1168,15 +1316,27 @@ export default function App() {
   // Unified ordered feed of cards in the active view (Incoming or Calendar) for Left/Right Swipe & Tablet Landscape Auto-Select
   const activeFeedItems: Exclude<SelectedItem, null>[] = useMemo(() => {
     if (activeSection === 'incoming') {
-      return allIncomingFiltered.map((workout) => ({
-        type: 'planned' as const,
-        workout,
-      }));
+      return incomingEntries.map((entry) =>
+        entry.kind === 'planned'
+          ? { type: 'planned' as const, workout: entry.workout }
+          : { type: 'note' as const, note: entry.note }
+      );
     }
     if (activeSection === 'calendar') {
       const showCompleted = feedFilter === 'all' || feedFilter === 'completed';
       const showScheduled = feedFilter === 'all' || feedFilter === 'scheduled';
       const list: Exclude<SelectedItem, null>[] = [];
+      const seenNotes = new Set<string>();
+
+      if (showNotesInFeed) {
+        for (const wn of activeWeek.weekNotes) {
+          if (!seenNotes.has(wn.id)) {
+            seenNotes.add(wn.id);
+            list.push({ type: 'note', note: wn });
+          }
+        }
+      }
+
       for (const day of visibleDays) {
         if (showScheduled) {
           for (const workout of day.scheduledWorkouts) {
@@ -1192,11 +1352,27 @@ export default function App() {
             }
           }
         }
+        if (showNotesInFeed) {
+          for (const note of day.notes) {
+            if (!seenNotes.has(note.id)) {
+              seenNotes.add(note.id);
+              list.push({ type: 'note', note });
+            }
+          }
+        }
       }
       return list;
     }
     return [];
-  }, [activeSection, allIncomingFiltered, feedFilter, visibleDays, activeSportSet]);
+  }, [
+    activeSection,
+    incomingEntries,
+    feedFilter,
+    visibleDays,
+    activeSportSet,
+    showNotesInFeed,
+    activeWeek.weekNotes,
+  ]);
 
   const selectedItemFeedIndex = useMemo(() => {
     if (!selectedItem) return -1;
@@ -1205,6 +1381,8 @@ export default function App() {
         ? item.workout.id === selectedItem.workout.id
         : item.type === 'completed' && selectedItem.type === 'completed'
         ? item.activity.id === selectedItem.activity.id
+        : item.type === 'note' && selectedItem.type === 'note'
+        ? item.note.id === selectedItem.note.id
         : false
     );
   }, [activeFeedItems, selectedItem]);
@@ -1214,7 +1392,7 @@ export default function App() {
       ? `${selectedItemFeedIndex + 1} / ${activeFeedItems.length}`
       : undefined;
 
-  // In Tablet Landscape, automatically select the first workout/activity of the active day or Incoming list
+  // In Tablet Landscape, automatically select the first workout/activity/note of the active day or Incoming list
   useEffect(() => {
     if (
       !isTabletLandscape ||
@@ -1234,6 +1412,8 @@ export default function App() {
             ? item.workout.id === prev.workout.id
             : item.type === 'completed' && prev.type === 'completed'
             ? item.activity.id === prev.activity.id
+            : item.type === 'note' && prev.type === 'note'
+            ? item.note.id === prev.note.id
             : false
         );
         if (stillInFeed) return prev;
@@ -1378,6 +1558,140 @@ export default function App() {
     setSelectedItem({ type: 'completed', activity });
     if (!isTabletLandscape) scrollToTop();
   };
+
+  const handleSelectNote = (note: CalendarNote) => {
+    setIsFilterPopoverOpen(false);
+    setSelectedItem({ type: 'note', note });
+    if (!isTabletLandscape) scrollToTop();
+  };
+
+  // Navigate directly to Today, Settings → Widget, or a specific workout/activity/note when tapped from the Android Home Screen Widget
+  const multiWeeksRangeRef = useRef<WeekSummary[]>(multiWeeksRange);
+  useEffect(() => {
+    multiWeeksRangeRef.current = multiWeeksRange;
+  }, [multiWeeksRange]);
+
+  const handleWidgetAction = useCallback(
+    (payload: PendingWidgetAction | null) => {
+      if (!payload) return;
+      const nowTodayIso = toLocalIsoDate(new Date());
+      setIsFilterPopoverOpen(false);
+      setIsChartMaximized(false);
+
+      if (payload.action === 'settings') {
+        setSelectedItem(null);
+        setActiveSection('settings');
+        setSettingsSubMenu('widget');
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
+      }
+
+      if (payload.action === 'open' && payload.type && payload.id) {
+        const weeks = multiWeeksRangeRef.current;
+        for (let i = 0; i < weeks.length; i++) {
+          const offset = i - 4;
+          const week = weeks[i];
+          if (payload.type === 'note') {
+            const matchedWeekNote = (week.weekNotes || []).find((n) => n.id === payload.id);
+            if (matchedWeekNote) {
+              setActiveSection('calendar');
+              setWeekOffset(offset);
+              setSelectedDayDate(nowTodayIso);
+              setSelectedItem({ type: 'note', note: matchedWeekNote });
+              return;
+            }
+          }
+          for (const day of week.days || []) {
+            if (payload.type === 'planned') {
+              const found = day.scheduledWorkouts.find((w) => w.id === payload.id);
+              if (found) {
+                setActiveSection('calendar');
+                setWeekOffset(offset);
+                setSelectedDayDate(day.date);
+                setSelectedItem({ type: 'planned', workout: found });
+                return;
+              }
+            } else if (payload.type === 'completed') {
+              const found = day.completedActivities.find((a) => a.id === payload.id);
+              if (found) {
+                setActiveSection('calendar');
+                setWeekOffset(offset);
+                setSelectedDayDate(day.date);
+                setSelectedItem({ type: 'completed', activity: found });
+                return;
+              }
+            } else if (payload.type === 'note') {
+              const found = day.notes.find((n) => n.id === payload.id);
+              if (found) {
+                setActiveSection('calendar');
+                setWeekOffset(offset);
+                setSelectedDayDate(day.date);
+                setSelectedItem({ type: 'note', note: found });
+                return;
+              }
+            }
+          }
+        }
+      }
+
+      // Default / 'today' or fallback if item not in current local cache
+      setSelectedItem(null);
+      setActiveSection('calendar');
+      setWeekOffset(0);
+      setSelectedDayDate(nowTodayIso);
+    },
+    []
+  );
+
+  useEffect(() => {
+    // 1. Check pending cold-start widget action from Android bridge
+    const pending = consumePendingWidgetAction();
+    if (pending) {
+      handleWidgetAction(pending);
+    }
+
+    // 2. Check optional URL query params (?widgetAction=...)
+    if (typeof window !== 'undefined' && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const qAction = params.get('widgetAction');
+      if (qAction) {
+        const parsed = parseWidgetActionPayload({
+          action: qAction,
+          type: params.get('widgetType') || undefined,
+          id: params.get('widgetId') || undefined,
+        });
+        if (window.history?.replaceState) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+        if (parsed) handleWidgetAction(parsed);
+      }
+    }
+
+    // 3. Listen for warm-start widget tap events dispatched by MainActivity
+    const onWidgetEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent;
+      const parsed = parseWidgetActionPayload(customEv.detail);
+      if (parsed) {
+        handleWidgetAction(parsed);
+      }
+    };
+
+    const onResumeCheck = () => {
+      const queued = consumePendingWidgetAction();
+      if (queued) {
+        handleWidgetAction(queued);
+      }
+    };
+
+    window.addEventListener('android-widget-action', onWidgetEvent);
+    window.addEventListener('android-app-resume', onResumeCheck);
+    return () => {
+      window.removeEventListener('android-widget-action', onWidgetEvent);
+      window.removeEventListener('android-app-resume', onResumeCheck);
+    };
+  }, [handleWidgetAction]);
 
   const handleStepActiveItem = (direction: -1 | 1) => {
     if (
@@ -1793,6 +2107,7 @@ export default function App() {
                   <PlannedWorkoutDetail
                     workout={selectedItem.workout}
                     isLight={isLight}
+                    units={settings.units}
                     t={t}
                     isLandscapeChart={isPhoneLandscapeChart}
                     onToggleLandscapeChart={
@@ -1815,7 +2130,7 @@ export default function App() {
                     }
                     swipeIndexLabel={activeSwipeIndexLabel}
                   />
-                ) : (
+                ) : selectedItem.type === 'completed' ? (
                   <CompletedActivityDetail
                     activity={selectedItem.activity}
                     isLight={isLight}
@@ -1841,6 +2156,28 @@ export default function App() {
                     }
                     swipeIndexLabel={activeSwipeIndexLabel}
                   />
+                ) : (
+                  <CalendarNoteDetail
+                    note={selectedItem.note}
+                    isLight={isLight}
+                    t={t}
+                    onClose={() => {
+                      setIsChartMaximized(false);
+                      setSelectedItem(null);
+                      setShowFloatingBottomBar(true);
+                    }}
+                    onSwipePrev={
+                      activeFeedItems.length > 1
+                        ? () => handleStepActiveItem(-1)
+                        : undefined
+                    }
+                    onSwipeNext={
+                      activeFeedItems.length > 1
+                        ? () => handleStepActiveItem(1)
+                        : undefined
+                    }
+                    swipeIndexLabel={activeSwipeIndexLabel}
+                  />
                 )}
               </section>
             ) : activeSection === 'settings' ? (
@@ -1852,6 +2189,8 @@ export default function App() {
                 lastSyncLabel={syncTiming.lastSyncLabel}
                 nextSyncLabel={syncTiming.nextSyncLabel}
                 scheduledDigestCount={scheduledDigestCount}
+                widgetPreviewSnapshot={widgetSnapshot}
+                todayIso={todayIso}
                 t={t}
                 availableLanguages={availableLanguages}
                 activeSubMenu={settingsSubMenu}
@@ -1908,7 +2247,25 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-3">
-                  {allIncomingFiltered.map((workout) => {
+                  {incomingEntries.map((entry) => {
+                    if (entry.kind === 'note') {
+                      const note = entry.note;
+                      const isNoteSelected =
+                        selectedItem?.type === 'note' &&
+                        selectedItem.note.id === note.id;
+                      return (
+                        <CalendarNoteCard
+                          key={note.id}
+                          note={note}
+                          isSelected={isNoteSelected}
+                          isLight={isLight}
+                          showDateBadge
+                          t={t}
+                          onSelect={handleSelectNote}
+                        />
+                      );
+                    }
+                    const workout = entry.workout;
                     const parsedDate = new Date(`${workout.date}T12:00:00`);
                     const dateLabel = parsedDate.toLocaleDateString('en-GB', {
                       weekday: 'short',
@@ -2022,14 +2379,32 @@ export default function App() {
                           {workout.instructionGroups.slice(0, 2).map((grp) => (
                             <div key={grp.id} className="truncate">
                               {grp.repeatCount ? `${grp.repeatCount}x ` : ''}
-                              {grp.items.map((i) => i.text).join(' + ')}
+                              {grp.items
+                                .map((i) => {
+                                  if (
+                                    workout.sport === 'Run' &&
+                                    i.hasPaceTarget !== false &&
+                                    !/\/(?:km|mi)\b/i.test(i.text)
+                                  ) {
+                                    const pace = i.paceFastSecPerKm
+                                      ? formatPaceRangeForUnits(
+                                          i.paceFastSecPerKm,
+                                          i.paceSlowSecPerKm,
+                                          settings.units
+                                        )
+                                      : i.paceRangeLabel || '';
+                                    if (pace) return `${i.text} (${pace})`;
+                                  }
+                                  return i.text;
+                                })
+                                .join(' + ')}
                             </div>
                           ))}
                         </div>
                       </button>
                     );
                   })}
-                  {allIncomingFiltered.length === 0 && (
+                  {incomingEntries.length === 0 && (
                     <div
                       className={`rounded-2xl border p-8 text-center text-xs text-slate-400 ${
                         isLight
@@ -2149,6 +2524,7 @@ export default function App() {
                       const dayPlannedCount = day.scheduledWorkouts.filter((w) =>
                         activeSportSet.has(w.sport)
                       ).length;
+                      const dayNotesCount = showNotesInFeed ? day.notes.length : 0;
 
                       return (
                         <button
@@ -2183,6 +2559,11 @@ export default function App() {
                                 {dayPlannedCount}P
                               </span>
                             )}
+                            {dayNotesCount > 0 && (
+                              <span className={isSelected ? 'text-rose-200' : 'text-rose-400'}>
+                                {dayNotesCount}N
+                              </span>
+                            )}
                           </div>
                         </button>
                       );
@@ -2190,6 +2571,25 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+
+                {/* Weekly Notes ("For week" notes from Intervals.icu) */}
+                {showNotesInFeed && activeWeek.weekNotes.length > 0 && (
+                  <div className="space-y-2">
+                    {activeWeek.weekNotes.map((note) => (
+                      <CalendarNoteCard
+                        key={note.id}
+                        note={note}
+                        isSelected={
+                          selectedItem?.type === 'note' &&
+                          selectedItem.note.id === note.id
+                        }
+                        isLight={isLight}
+                        t={t}
+                        onSelect={handleSelectNote}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 {/* Day-by-Day Schedule Filtered by Status & Checked Workout Types */}
                 <div className="grid grid-cols-1 gap-3">
@@ -2203,6 +2603,7 @@ export default function App() {
                     const scheduledList = showScheduled
                       ? day.scheduledWorkouts.filter((w) => activeSportSet.has(w.sport))
                       : [];
+                    const notesList = showNotesInFeed ? day.notes : [];
 
                     return (
                       <div
@@ -2279,11 +2680,32 @@ export default function App() {
                           </div>
                         )}
 
-                        {scheduledList.length === 0 && completedList.length === 0 && (
-                          <div className="py-3 text-center text-[11px] text-slate-400">
-                            {t('calendar.rest_empty')}
+                        {/* Calendar Notes (Intervals.icu NOTE events) */}
+                        {notesList.length > 0 && (
+                          <div className="space-y-2">
+                            {notesList.map((note) => (
+                              <CalendarNoteCard
+                                key={note.id}
+                                note={note}
+                                isSelected={
+                                  selectedItem?.type === 'note' &&
+                                  selectedItem.note.id === note.id
+                                }
+                                isLight={isLight}
+                                t={t}
+                                onSelect={handleSelectNote}
+                              />
+                            ))}
                           </div>
                         )}
+
+                        {scheduledList.length === 0 &&
+                          completedList.length === 0 &&
+                          notesList.length === 0 && (
+                            <div className="py-3 text-center text-[11px] text-slate-400">
+                              {t('calendar.rest_empty')}
+                            </div>
+                          )}
                       </div>
                     );
                   })}
@@ -2299,6 +2721,28 @@ export default function App() {
                       selectedItem.type === 'planned' ? (
                         <PlannedWorkoutDetail
                           workout={selectedItem.workout}
+                          isLight={isLight}
+                          units={settings.units}
+                          t={t}
+                          onClose={() => {
+                            setSelectedItem(null);
+                            setShowFloatingBottomBar(true);
+                          }}
+                          onSwipePrev={
+                            activeFeedItems.length > 1
+                              ? () => handleStepActiveItem(-1)
+                              : undefined
+                          }
+                          onSwipeNext={
+                            activeFeedItems.length > 1
+                              ? () => handleStepActiveItem(1)
+                              : undefined
+                          }
+                          swipeIndexLabel={activeSwipeIndexLabel}
+                        />
+                      ) : selectedItem.type === 'completed' ? (
+                        <CompletedActivityDetail
+                          activity={selectedItem.activity}
                           isLight={isLight}
                           t={t}
                           onClose={() => {
@@ -2318,8 +2762,8 @@ export default function App() {
                           swipeIndexLabel={activeSwipeIndexLabel}
                         />
                       ) : (
-                        <CompletedActivityDetail
-                          activity={selectedItem.activity}
+                        <CalendarNoteDetail
+                          note={selectedItem.note}
                           isLight={isLight}
                           t={t}
                           onClose={() => {

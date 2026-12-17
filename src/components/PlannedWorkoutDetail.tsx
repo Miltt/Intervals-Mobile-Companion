@@ -10,12 +10,18 @@ import {
   Waves,
 } from 'lucide-react';
 import { PlannedWorkout, SportType, WorkoutStepBlock } from '../types/intervals';
-import { formatSecondsToClock } from '../utils/formatters';
+import { UnitSystem } from '../types/settings';
+import {
+  formatPaceRangeForUnits,
+  formatPaceShortForUnits,
+  formatSecondsToClock,
+} from '../utils/formatters';
 import { LinkifiedText } from '../utils/linkify';
 
 interface PlannedWorkoutDetailProps {
   workout: PlannedWorkout;
   isLight?: boolean;
+  units?: UnitSystem;
   onClose: () => void;
   onSwipePrev?: () => void;
   onSwipeNext?: () => void;
@@ -45,6 +51,7 @@ function getSportIcon(sport: SportType) {
 export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
   workout,
   isLight = false,
+  units = 'metric',
   onClose,
   onSwipePrev,
   onSwipeNext,
@@ -53,8 +60,15 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
   onToggleLandscapeChart,
   t,
 }) => {
-  const hasRunStepChart = workout.sport === 'Run' && workout.steps.length > 0;
   const tr = (key: string, fallback: string) => (t ? t(key) : fallback);
+  const isRun = workout.sport === 'Run';
+  const hasRunStepChart = isRun && workout.steps.length > 0;
+  const paceUnitSuffix = units === 'imperial' ? 'min/mi' : 'min/km';
+  const paceAxisLabel = units === 'imperial' ? 'Pace/mi' : tr('detail.pace_km', 'Pace/km');
+  const thresholdSecPerKm = workout.thresholdPaceSecPerKm || 240;
+  const yAxisPaceTicks = [100, 90, 80, 68].map((pct) =>
+    formatPaceShortForUnits(Math.round(thresholdSecPerKm / (pct / 100)), units)
+  );
   const [selectedStep, setSelectedStep] = useState<WorkoutStepBlock | null>(
     workout.steps[0] || null
   );
@@ -266,7 +280,9 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
             </div>
             <div className={`text-xs font-bold ${valueColor}`}>
               {workout.distanceKm !== undefined && workout.distanceKm > 0
-                ? `${workout.distanceKm} km`
+                ? units === 'imperial'
+                  ? `${(workout.distanceKm * 0.621371).toFixed(1)} mi`
+                  : `${workout.distanceKm} km`
                 : '—'}
             </div>
           </div>
@@ -317,18 +333,43 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
                   </div>
                 )}
                 <ul className="space-y-1 pl-4">
-                  {group.items.map((item, idx) => (
-                    <li
-                      key={idx}
-                      className={`list-disc ${
-                        isLight ? 'marker:text-slate-400 text-slate-800' : 'marker:text-slate-500 text-slate-200'
-                      }`}
-                    >
-                      <span className="font-mono tabular-nums text-[11px] break-words">
-                        <LinkifiedText text={item.text} isLight={isLight} />
-                      </span>
-                    </li>
-                  ))}
+                  {group.items.map((item, idx) => {
+                    const calculatedPace =
+                      isRun && item.hasPaceTarget !== false
+                        ? item.paceFastSecPerKm
+                          ? formatPaceRangeForUnits(
+                              item.paceFastSecPerKm,
+                              item.paceSlowSecPerKm,
+                              units
+                            )
+                          : item.paceRangeLabel || ''
+                        : '';
+                    const alreadyHasPace = /\/(?:km|mi)\b/i.test(item.text);
+
+                    return (
+                      <li
+                        key={idx}
+                        className={`list-disc ${
+                          isLight
+                            ? 'marker:text-slate-400 text-slate-800'
+                            : 'marker:text-slate-500 text-slate-200'
+                        }`}
+                      >
+                        <span className="font-mono tabular-nums text-[11px] break-words">
+                          <LinkifiedText text={item.text} isLight={isLight} />
+                          {calculatedPace && !alreadyHasPace && (
+                            <span
+                              className={`ml-1.5 font-semibold ${
+                                isLight ? 'text-cyan-700' : 'text-cyan-300'
+                              }`}
+                            >
+                              ({calculatedPace})
+                            </span>
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             ))}
@@ -422,7 +463,20 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
                     isLight ? 'text-cyan-700' : 'text-cyan-300'
                   }`}
                 >
-                  {selectedStep.label} ({formatSecondsToClock(selectedStep.startSec)} –{' '}
+                  {selectedStep.label}
+                  {selectedStep.hasPaceTarget !== false &&
+                    (selectedStep.paceFastSecPerKm || selectedStep.paceMidSecPerKm) &&
+                    !/\/(?:km|mi)\b/i.test(selectedStep.label) && (
+                      <>
+                        {' · '}
+                        {formatPaceRangeForUnits(
+                          selectedStep.paceFastSecPerKm || selectedStep.paceMidSecPerKm,
+                          selectedStep.paceSlowSecPerKm || selectedStep.paceMidSecPerKm,
+                          units
+                        )}
+                      </>
+                    )}{' '}
+                  ({formatSecondsToClock(selectedStep.startSec)} –{' '}
                   {formatSecondsToClock(selectedStep.endSec)})
                 </span>
               ) : (
@@ -432,7 +486,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
               )}
             </div>
             <span className={`text-[10px] font-mono ${labelColor}`}>
-              {tr('detail.target', 'Target:')} % Pace + min/km
+              {tr('detail.target', 'Target:')} % Pace + {paceUnitSuffix}
             </span>
           </div>
 
@@ -442,15 +496,14 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
               {/* Vertical Y-Axis Label & Pace Ticks */}
               <div className="w-12 shrink-0 flex items-center pr-1.5">
                 <div className={`-rotate-90 text-[9px] whitespace-nowrap w-3.5 text-center ${labelColor}`}>
-                  {tr('detail.pace_km', 'Pace/km')}
+                  {paceAxisLabel}
                 </div>
                 <div
                   className={`flex-1 ${isLandscapeChart ? 'h-56' : 'h-32'} flex flex-col justify-between text-right font-mono tabular-nums text-[10px] py-1 ${labelColor}`}
                 >
-                  <span>3:20</span>
-                  <span>3:42</span>
-                  <span>4:10</span>
-                  <span>4:46</span>
+                  {yAxisPaceTicks.map((tick, tIdx) => (
+                    <span key={tIdx}>{tick}</span>
+                  ))}
                 </div>
               </div>
 

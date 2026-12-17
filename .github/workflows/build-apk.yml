@@ -56,7 +56,11 @@ jobs:
           import android.Manifest;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
+          import android.appwidget.AppWidgetManager;
+          import android.content.ComponentName;
+          import android.content.Context;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.content.pm.ActivityInfo;
           import android.content.pm.PackageManager;
           import android.content.res.Configuration;
@@ -82,8 +86,11 @@ jobs:
           import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebViewClient;
+          import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
+              private volatile String pendingWidgetActionJson = null;
+
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
@@ -186,6 +193,64 @@ jobs:
                       getBridge().getWebView().addJavascriptInterface(new NativeHapticsBridge(), "AndroidHaptics");
                       getBridge().getWebView().addJavascriptInterface(new NativeOrientationBridge(), "AndroidOrientation");
                       getBridge().getWebView().addJavascriptInterface(new NativeShareBridge(), "AndroidShare");
+                      getBridge().getWebView().addJavascriptInterface(new NativeWidgetBridge(), "AndroidWidget");
+                  }
+              }
+
+              public class NativeWidgetBridge {
+                  @JavascriptInterface
+                  public void updateSnapshot(final String jsonPayload) {
+                      try {
+                          SharedPreferences prefs = getApplicationContext()
+                              .getSharedPreferences(TodayWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE);
+                          prefs.edit().putString(TodayWidgetProvider.KEY_SNAPSHOT, jsonPayload != null ? jsonPayload : "").apply();
+                          TodayWidgetProvider.refreshAllWidgets(getApplicationContext());
+                      } catch (Throwable ignored) {
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void clearSnapshot() {
+                      try {
+                          SharedPreferences prefs = getApplicationContext()
+                              .getSharedPreferences(TodayWidgetProvider.PREFS_NAME, Context.MODE_PRIVATE);
+                          prefs.edit().remove(TodayWidgetProvider.KEY_SNAPSHOT).apply();
+                          TodayWidgetProvider.refreshAllWidgets(getApplicationContext());
+                      } catch (Throwable ignored) {
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public boolean isPinSupported() {
+                      try {
+                          if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+                          AppWidgetManager mgr = AppWidgetManager.getInstance(getApplicationContext());
+                          return mgr != null && mgr.isRequestPinAppWidgetSupported();
+                      } catch (Throwable ignored) {
+                          return false;
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public boolean requestPinWidget() {
+                      try {
+                          if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+                          AppWidgetManager mgr = AppWidgetManager.getInstance(getApplicationContext());
+                          if (mgr == null || !mgr.isRequestPinAppWidgetSupported()) return false;
+                          ComponentName provider = new ComponentName(getApplicationContext(), TodayWidgetProvider.class);
+                          return mgr.requestPinAppWidget(provider, null, null);
+                      } catch (Throwable ignored) {
+                          return false;
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public String consumePendingAction() {
+                      synchronized (MainActivity.this) {
+                          String res = pendingWidgetActionJson;
+                          pendingWidgetActionJson = null;
+                          return res != null ? res : "";
+                      }
                   }
               }
 
@@ -400,7 +465,51 @@ jobs:
                   if (intent == null) return;
                   Uri data = intent.getData();
                   if (data != null && "intervalscompanion".equalsIgnoreCase(data.getScheme())) {
+                      if ("widget".equalsIgnoreCase(data.getHost())) {
+                          String path = data.getPath() != null ? data.getPath().replace("/", "") : "today";
+                          queueAndDispatchWidgetAction(
+                              path.isEmpty() ? "today" : path,
+                              data.getQueryParameter("type"),
+                              data.getQueryParameter("id")
+                          );
+                          return;
+                      }
                       redirectToLocalAppWithCode(data);
+                      return;
+                  }
+                  String widgetAction = intent.getStringExtra(TodayWidgetProvider.EXTRA_WIDGET_ACTION);
+                  if (widgetAction != null && !widgetAction.isEmpty()) {
+                      String widgetType = intent.getStringExtra(TodayWidgetProvider.EXTRA_WIDGET_TYPE);
+                      String widgetId = intent.getStringExtra(TodayWidgetProvider.EXTRA_WIDGET_ID);
+                      intent.removeExtra(TodayWidgetProvider.EXTRA_WIDGET_ACTION);
+                      intent.removeExtra(TodayWidgetProvider.EXTRA_WIDGET_TYPE);
+                      intent.removeExtra(TodayWidgetProvider.EXTRA_WIDGET_ID);
+                      queueAndDispatchWidgetAction(widgetAction, widgetType, widgetId);
+                  }
+              }
+
+              private void queueAndDispatchWidgetAction(String action, String type, String id) {
+                  try {
+                      JSONObject obj = new JSONObject();
+                      obj.put("action", action != null ? action : "today");
+                      if (type != null && !type.isEmpty()) obj.put("type", type);
+                      if (id != null && !id.isEmpty()) obj.put("id", id);
+                      final String jsonStr = obj.toString();
+                      synchronized (this) {
+                          pendingWidgetActionJson = jsonStr;
+                      }
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          final WebView wv = getBridge().getWebView();
+                          wv.post(() -> {
+                              try {
+                                  String js = "window.dispatchEvent(new CustomEvent('android-widget-action', { detail: JSON.parse("
+                                      + JSONObject.quote(jsonStr) + ") }));";
+                                  wv.evaluateJavascript(js, null);
+                              } catch (Throwable ignored) {
+                              }
+                          });
+                      }
+                  } catch (Throwable ignored) {
                   }
               }
 
@@ -424,6 +533,477 @@ jobs:
           }
           EOF
 
+          # 1b. Write TodayWidgetProvider.java (Native Android Home Screen Widget)
+          cat << 'EOF' > android/app/src/main/java/icu/intervals/companion/TodayWidgetProvider.java
+          package icu.intervals.companion;
+
+          import android.app.PendingIntent;
+          import android.appwidget.AppWidgetManager;
+          import android.appwidget.AppWidgetProvider;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.res.Configuration;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.widget.RemoteViews;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Date;
+          import java.util.HashSet;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Set;
+
+          public class TodayWidgetProvider extends AppWidgetProvider {
+              public static final String PREFS_NAME = "intervals_widget_prefs";
+              public static final String KEY_SNAPSHOT = "snapshot_json";
+              public static final String EXTRA_WIDGET_ACTION = "widget_action";
+              public static final String EXTRA_WIDGET_TYPE = "widget_type";
+              public static final String EXTRA_WIDGET_ID = "widget_id";
+
+              public static class WidgetRow {
+                  public String id;
+                  public String type;
+                  public String title;
+                  public String subtitle;
+                  public String accentColor;
+                  public String badge;
+              }
+
+              public static class ResolvedState {
+                  public boolean isLoggedIn = false;
+                  public boolean isLight = false;
+                  public String todayIso = "";
+                  public String headerDateLabel = "";
+                  public String statusSummary = "";
+                  public String emptyMessage = "Rest day — no workouts scheduled";
+                  public List<WidgetRow> rows = new ArrayList<>();
+              }
+
+              public static void refreshAllWidgets(Context context) {
+                  if (context == null) return;
+                  try {
+                      AppWidgetManager manager = AppWidgetManager.getInstance(context);
+                      if (manager == null) return;
+                      ComponentName component = new ComponentName(context, TodayWidgetProvider.class);
+                      int[] ids = manager.getAppWidgetIds(component);
+                      if (ids == null || ids.length == 0) return;
+                      manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list);
+                      for (int id : ids) {
+                          updateAppWidget(context, manager, id);
+                      }
+                  } catch (Throwable ignored) {
+                  }
+              }
+
+              @Override
+              public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+                  if (appWidgetIds == null) return;
+                  appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_list);
+                  for (int appWidgetId : appWidgetIds) {
+                      updateAppWidget(context, appWidgetManager, appWidgetId);
+                  }
+              }
+
+              @Override
+              public void onReceive(Context context, Intent intent) {
+                  super.onReceive(context, intent);
+                  if (intent == null || intent.getAction() == null) return;
+                  String action = intent.getAction();
+                  if (Intent.ACTION_DATE_CHANGED.equals(action)
+                          || Intent.ACTION_TIME_CHANGED.equals(action)
+                          || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+                          || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                      refreshAllWidgets(context);
+                  }
+              }
+
+              public static ResolvedState resolveForToday(Context context) {
+                  ResolvedState state = new ResolvedState();
+                  Date now = new Date();
+                  SimpleDateFormat isoFmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+                  SimpleDateFormat dispFmt = new SimpleDateFormat("EEE d MMM", Locale.getDefault());
+                  state.todayIso = isoFmt.format(now);
+                  state.headerDateLabel = dispFmt.format(now);
+
+                  boolean systemIsLight = (context.getResources().getConfiguration().uiMode
+                      & Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES;
+                  state.isLight = systemIsLight;
+
+                  SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  String raw = prefs.getString(KEY_SNAPSHOT, "");
+                  if (raw == null || raw.trim().isEmpty()) {
+                      state.isLoggedIn = false;
+                      state.statusSummary = "Not signed in";
+                      state.emptyMessage = "Open Intervals Companion to sign in";
+                      return state;
+                  }
+
+                  try {
+                      JSONObject root = new JSONObject(raw);
+                      state.isLoggedIn = root.optBoolean("isLoggedIn", false);
+                      String themeMode = root.optString("themeMode", "system");
+                      if ("light".equalsIgnoreCase(themeMode)) {
+                          state.isLight = true;
+                      } else if ("dark".equalsIgnoreCase(themeMode)) {
+                          state.isLight = false;
+                      } else {
+                          state.isLight = systemIsLight;
+                      }
+
+                      if (!state.isLoggedIn) {
+                          state.statusSummary = "Not signed in";
+                          state.emptyMessage = "Open Intervals Companion to sign in";
+                          return state;
+                      }
+
+                      String displayMode = root.optString("displayMode", "all");
+                      boolean showNotes = root.optBoolean("showNotes", true);
+                      boolean showNextUpcoming = root.optBoolean("showNextUpcoming", true);
+                      boolean allowPlanned = "all".equalsIgnoreCase(displayMode) || "planned".equalsIgnoreCase(displayMode);
+                      boolean allowCompleted = "all".equalsIgnoreCase(displayMode) || "completed".equalsIgnoreCase(displayMode);
+
+                      Set<String> seenNoteIds = new HashSet<>();
+                      int plannedCount = 0;
+                      int completedCount = 0;
+                      int notesCount = 0;
+
+                      if (showNotes) {
+                          JSONArray weekNotes = root.optJSONArray("weekNotes");
+                          if (weekNotes != null) {
+                              for (int i = 0; i < weekNotes.length(); i++) {
+                                  JSONObject wn = weekNotes.optJSONObject(i);
+                                  if (wn == null) continue;
+                                  String start = wn.optString("date", "");
+                                  String end = wn.optString("endDate", start);
+                                  String id = wn.optString("id", "");
+                                  if (!start.isEmpty()
+                                          && start.compareTo(state.todayIso) <= 0
+                                          && end.compareTo(state.todayIso) >= 0
+                                          && !seenNoteIds.contains(id)) {
+                                      seenNoteIds.add(id);
+                                      state.rows.add(parseRow(wn));
+                                      notesCount++;
+                                  }
+                              }
+                          }
+                      }
+
+                      JSONObject daysObj = root.optJSONObject("days");
+                      if (daysObj != null) {
+                          JSONArray todayArr = daysObj.optJSONArray(state.todayIso);
+                          if (todayArr != null) {
+                              for (int i = 0; i < todayArr.length(); i++) {
+                                  JSONObject item = todayArr.optJSONObject(i);
+                                  if (item == null) continue;
+                                  String type = item.optString("type", "");
+                                  String id = item.optString("id", "");
+                                  if ("planned".equals(type) && allowPlanned) {
+                                      state.rows.add(parseRow(item));
+                                      plannedCount++;
+                                  } else if ("completed".equals(type) && allowCompleted) {
+                                      state.rows.add(parseRow(item));
+                                      completedCount++;
+                                  } else if ("note".equals(type) && showNotes && !seenNoteIds.contains(id)) {
+                                      seenNoteIds.add(id);
+                                      state.rows.add(parseRow(item));
+                                      notesCount++;
+                                  }
+                              }
+                          }
+                      }
+
+                      if (!state.rows.isEmpty()) {
+                          List<String> parts = new ArrayList<>();
+                          if (plannedCount > 0) parts.add(plannedCount + "P");
+                          if (completedCount > 0) parts.add(completedCount + "✓");
+                          if (notesCount > 0) parts.add(notesCount + "N");
+                          StringBuilder sb = new StringBuilder();
+                          for (int i = 0; i < parts.size(); i++) {
+                              if (i > 0) sb.append(" · ");
+                              sb.append(parts.get(i));
+                          }
+                          state.statusSummary = sb.toString();
+                          return state;
+                      }
+
+                      // Optional Rest-Day Fallback: show next upcoming planned workout/note
+                      if (showNextUpcoming && !"completed".equalsIgnoreCase(displayMode) && daysObj != null) {
+                          List<String> futureDates = new ArrayList<>();
+                          Iterator<String> keys = daysObj.keys();
+                          while (keys.hasNext()) {
+                              String k = keys.next();
+                              if (k != null && k.compareTo(state.todayIso) > 0) {
+                                  futureDates.add(k);
+                              }
+                          }
+                          Collections.sort(futureDates);
+                          for (String fd : futureDates) {
+                              JSONArray arr = daysObj.optJSONArray(fd);
+                              if (arr == null) continue;
+                              List<WidgetRow> candidates = new ArrayList<>();
+                              for (int i = 0; i < arr.length(); i++) {
+                                  JSONObject item = arr.optJSONObject(i);
+                                  if (item == null) continue;
+                                  String type = item.optString("type", "");
+                                  if ("planned".equals(type) || (showNotes && "note".equals(type))) {
+                                      candidates.add(parseRow(item));
+                                      if (candidates.size() >= 3) break;
+                                  }
+                              }
+                              if (!candidates.isEmpty()) {
+                                  state.rows.addAll(candidates);
+                                  String futureDisp = fd;
+                                  try {
+                                      Date parsedDate = isoFmt.parse(fd);
+                                      if (parsedDate != null) futureDisp = dispFmt.format(parsedDate);
+                                  } catch (Throwable ignored) {
+                                  }
+                                  state.statusSummary = "Next up · " + futureDisp;
+                                  return state;
+                              }
+                          }
+                      }
+
+                      state.statusSummary = "Rest day";
+                      state.emptyMessage = "Rest day — no workouts scheduled";
+                  } catch (Throwable ignored) {
+                      state.statusSummary = "Rest day";
+                  }
+                  return state;
+              }
+
+              private static WidgetRow parseRow(JSONObject obj) {
+                  WidgetRow r = new WidgetRow();
+                  r.id = obj.optString("id", "");
+                  r.type = obj.optString("type", "planned");
+                  r.title = obj.optString("title", "Workout");
+                  r.subtitle = obj.optString("subtitle", "");
+                  r.accentColor = obj.optString("accentColor", "#38BDF8");
+                  r.badge = obj.optString("badge", "");
+                  return r;
+              }
+
+              public static void updateAppWidget(Context context, AppWidgetManager appWidgetManager, int appWidgetId) {
+                  ResolvedState state = resolveForToday(context);
+                  RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_today);
+
+                  // Theme surface & colors
+                  views.setInt(
+                      R.id.widget_root,
+                      "setBackgroundResource",
+                      state.isLight ? R.drawable.widget_bg_light : R.drawable.widget_bg_dark
+                  );
+                  views.setTextViewText(R.id.widget_header_date, state.headerDateLabel);
+                  views.setTextColor(
+                      R.id.widget_header_date,
+                      Color.parseColor(state.isLight ? "#0F172A" : "#F8FAFC")
+                  );
+                  views.setTextViewText(R.id.widget_header_summary, state.statusSummary);
+                  views.setTextColor(
+                      R.id.widget_header_summary,
+                      Color.parseColor(state.isLight ? "#64748B" : "#94A3B8")
+                  );
+                  views.setInt(
+                      R.id.widget_settings_btn,
+                      "setBackgroundResource",
+                      state.isLight ? R.drawable.widget_gear_bg_light : R.drawable.widget_gear_bg_dark
+                  );
+                  views.setInt(
+                      R.id.widget_settings_btn,
+                      "setColorFilter",
+                      Color.parseColor(state.isLight ? "#64748B" : "#94A3B8")
+                  );
+
+                  views.setTextViewText(R.id.widget_empty, state.emptyMessage);
+                  views.setTextColor(
+                      R.id.widget_empty,
+                      Color.parseColor(state.isLight ? "#64748B" : "#94A3B8")
+                  );
+                  views.setInt(
+                      R.id.widget_empty,
+                      "setBackgroundResource",
+                      state.isLight ? R.drawable.widget_row_bg_light : R.drawable.widget_row_bg_dark
+                  );
+
+                  int immutableFlag = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+
+                  // Header tap -> open Today's Calendar
+                  Intent headerIntent = new Intent(context, MainActivity.class);
+                  headerIntent.putExtra(EXTRA_WIDGET_ACTION, "today");
+                  headerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                  PendingIntent headerPending = PendingIntent.getActivity(
+                      context, appWidgetId * 10 + 1, headerIntent, immutableFlag
+                  );
+                  views.setOnClickPendingIntent(R.id.widget_header_click_area, headerPending);
+                  views.setOnClickPendingIntent(R.id.widget_empty, headerPending);
+
+                  // Gear icon tap -> open Settings -> Widget
+                  Intent settingsIntent = new Intent(context, MainActivity.class);
+                  settingsIntent.putExtra(EXTRA_WIDGET_ACTION, "settings");
+                  settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                  PendingIntent settingsPending = PendingIntent.getActivity(
+                      context, appWidgetId * 10 + 2, settingsIntent, immutableFlag
+                  );
+                  views.setOnClickPendingIntent(R.id.widget_settings_btn, settingsPending);
+
+                  // Bind scrollable ListView adapter
+                  Intent serviceIntent = new Intent(context, TodayWidgetService.class);
+                  serviceIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
+                  serviceIntent.setData(Uri.parse(serviceIntent.toUri(Intent.URI_INTENT_SCHEME)));
+                  views.setRemoteAdapter(R.id.widget_list, serviceIntent);
+                  views.setEmptyView(R.id.widget_list, R.id.widget_empty);
+
+                  // PendingIntent template for clicking individual workout / activity / note rows
+                  Intent itemTemplateIntent = new Intent(context, MainActivity.class);
+                  itemTemplateIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                  int mutableFlag = PendingIntent.FLAG_UPDATE_CURRENT
+                      | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
+                  PendingIntent itemTemplatePending = PendingIntent.getActivity(
+                      context, appWidgetId * 10 + 3, itemTemplateIntent, mutableFlag
+                  );
+                  views.setPendingIntentTemplate(R.id.widget_list, itemTemplatePending);
+
+                  appWidgetManager.updateAppWidget(appWidgetId, views);
+              }
+          }
+          EOF
+
+          # 1c. Write TodayWidgetService.java (Scrollable RemoteViewsService for Today Widget)
+          cat << 'EOF' > android/app/src/main/java/icu/intervals/companion/TodayWidgetService.java
+          package icu.intervals.companion;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.widget.RemoteViews;
+          import android.widget.RemoteViewsService;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class TodayWidgetService extends RemoteViewsService {
+              @Override
+              public RemoteViewsFactory onGetViewFactory(Intent intent) {
+                  return new TodayWidgetRemoteViewsFactory(getApplicationContext());
+              }
+
+              private static class TodayWidgetRemoteViewsFactory implements RemoteViewsService.RemoteViewsFactory {
+                  private final Context context;
+                  private List<TodayWidgetProvider.WidgetRow> rows = new ArrayList<>();
+                  private boolean isLight = false;
+
+                  TodayWidgetRemoteViewsFactory(Context context) {
+                      this.context = context;
+                  }
+
+                  @Override
+                  public void onCreate() {
+                      loadData();
+                  }
+
+                  @Override
+                  public void onDataSetChanged() {
+                      loadData();
+                  }
+
+                  private void loadData() {
+                      TodayWidgetProvider.ResolvedState state = TodayWidgetProvider.resolveForToday(context);
+                      this.rows = state.rows != null ? state.rows : new ArrayList<>();
+                      this.isLight = state.isLight;
+                  }
+
+                  @Override
+                  public void onDestroy() {
+                      rows.clear();
+                  }
+
+                  @Override
+                  public int getCount() {
+                      return rows.size();
+                  }
+
+                  @Override
+                  public RemoteViews getViewAt(int position) {
+                      if (position < 0 || position >= rows.size()) return null;
+                      TodayWidgetProvider.WidgetRow row = rows.get(position);
+                      RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_row_item);
+
+                      views.setInt(
+                          R.id.widget_row_root,
+                          "setBackgroundResource",
+                          isLight ? R.drawable.widget_row_bg_light : R.drawable.widget_row_bg_dark
+                      );
+
+                      int accentColor;
+                      try {
+                          accentColor = Color.parseColor(row.accentColor);
+                      } catch (Throwable e) {
+                          accentColor = Color.parseColor("#38BDF8");
+                      }
+                      views.setInt(R.id.row_accent, "setColorFilter", accentColor);
+
+                      views.setTextViewText(R.id.row_title, row.title);
+                      views.setTextColor(
+                          R.id.row_title,
+                          Color.parseColor(isLight ? "#0F172A" : "#F8FAFC")
+                      );
+
+                      views.setTextViewText(R.id.row_subtitle, row.subtitle);
+                      views.setTextColor(
+                          R.id.row_subtitle,
+                          Color.parseColor(isLight ? "#64748B" : "#94A3B8")
+                      );
+
+                      views.setTextViewText(R.id.row_badge, row.badge);
+                      int badgeColor;
+                      if ("completed".equals(row.type)) {
+                          badgeColor = Color.parseColor("#10B981");
+                      } else if ("note".equals(row.type)) {
+                          badgeColor = Color.parseColor("#F59E0B");
+                      } else {
+                          badgeColor = Color.parseColor("#0EA5E9");
+                      }
+                      views.setTextColor(R.id.row_badge, badgeColor);
+
+                      Intent fillInIntent = new Intent();
+                      fillInIntent.putExtra(TodayWidgetProvider.EXTRA_WIDGET_ACTION, "open");
+                      fillInIntent.putExtra(TodayWidgetProvider.EXTRA_WIDGET_TYPE, row.type);
+                      fillInIntent.putExtra(TodayWidgetProvider.EXTRA_WIDGET_ID, row.id);
+                      views.setOnClickFillInIntent(R.id.widget_row_root, fillInIntent);
+
+                      return views;
+                  }
+
+                  @Override
+                  public RemoteViews getLoadingView() {
+                      return null;
+                  }
+
+                  @Override
+                  public int getViewTypeCount() {
+                      return 1;
+                  }
+
+                  @Override
+                  public long getItemId(int position) {
+                      return position;
+                  }
+
+                  @Override
+                  public boolean hasStableIds() {
+                      return false;
+                  }
+              }
+          }
+          EOF
+
           # 2. Register intervalscompanion://oauth/callback intent-filter and POST_NOTIFICATIONS permission in AndroidManifest.xml
           python3 - << 'PYEOF'
           manifest_path = "android/app/src/main/AndroidManifest.xml"
@@ -441,6 +1021,43 @@ jobs:
 
           if 'android:scheme="intervalscompanion"' not in content:
               content = content.replace("</activity>", deep_link_filter, 1)
+
+          widget_deep_link = """
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="intervalscompanion" android:host="widget" />
+                      </intent-filter>
+                  </activity>"""
+          if 'android:host="widget"' not in content:
+              content = content.replace("</activity>", widget_deep_link, 1)
+
+          widget_components = """
+              <receiver
+                  android:name=".TodayWidgetProvider"
+                  android:exported="true"
+                  android:label="@string/widget_name">
+                  <intent-filter>
+                      <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      <action android:name="android.intent.action.DATE_CHANGED" />
+                      <action android:name="android.intent.action.TIME_SET" />
+                      <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                      <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                  </intent-filter>
+                  <meta-data
+                      android:name="android.appwidget.provider"
+                      android:resource="@xml/today_widget_info" />
+              </receiver>
+
+              <service
+                  android:name=".TodayWidgetService"
+                  android:permission="android.permission.BIND_REMOTEVIEWS"
+                  android:exported="false" />
+          </application>"""
+
+          if "TodayWidgetProvider" not in content:
+              content = content.replace("</application>", widget_components, 1)
 
           notif_permissions = """    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -504,6 +1121,259 @@ jobs:
           )
           with open("android/app/src/main/res/drawable/ic_stat_sync.xml", "w", encoding="utf-8") as sf:
               sf.write(stat_sync_xml)
+
+          # 5. Generate Material You Today Home Screen Widget XML drawables, layouts, strings, and appwidget-provider metadata
+          os.makedirs("android/app/src/main/res/layout", exist_ok=True)
+          os.makedirs("android/app/src/main/res/xml", exist_ok=True)
+          os.makedirs("android/app/src/main/res/values", exist_ok=True)
+
+          widget_files = {
+              "android/app/src/main/res/values/widget_strings.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<resources>\n'
+                  '    <string name="widget_name">Today\'s Training</string>\n'
+                  '    <string name="widget_description">Shows today\'s planned workouts, completed activities, and Calendar Notes from Intervals Companion.</string>\n'
+                  '</resources>\n'
+              ),
+              "android/app/src/main/res/drawable/widget_bg_dark.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+                  '    <solid android:color="#F2151821" />\n'
+                  '    <stroke android:width="1dp" android:color="#252B3B" />\n'
+                  '    <corners android:radius="24dp" />\n'
+                  '</shape>\n'
+              ),
+              "android/app/src/main/res/drawable/widget_bg_light.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+                  '    <solid android:color="#F5FFFFFF" />\n'
+                  '    <stroke android:width="1dp" android:color="#E2E8F0" />\n'
+                  '    <corners android:radius="24dp" />\n'
+                  '</shape>\n'
+              ),
+              "android/app/src/main/res/drawable/widget_row_bg_dark.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+                  '    <solid android:color="#1E222D" />\n'
+                  '    <corners android:radius="14dp" />\n'
+                  '</shape>\n'
+              ),
+              "android/app/src/main/res/drawable/widget_row_bg_light.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+                  '    <solid android:color="#F8FAFC" />\n'
+                  '    <corners android:radius="14dp" />\n'
+                  '</shape>\n'
+              ),
+              "android/app/src/main/res/drawable/widget_gear_bg_dark.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">\n'
+                  '    <solid android:color="#1E222D" />\n'
+                  '</shape>\n'
+              ),
+              "android/app/src/main/res/drawable/widget_gear_bg_light.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">\n'
+                  '    <solid android:color="#F1F5F9" />\n'
+                  '</shape>\n'
+              ),
+              "android/app/src/main/res/drawable/widget_accent_pill.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+                  '    <solid android:color="#FFFFFF" />\n'
+                  '    <corners android:radius="4dp" />\n'
+                  '</shape>\n'
+              ),
+              "android/app/src/main/res/drawable/ic_widget_settings.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                  '    android:width="18dp"\n'
+                  '    android:height="18dp"\n'
+                  '    android:viewportWidth="24"\n'
+                  '    android:viewportHeight="24">\n'
+                  '    <path\n'
+                  '        android:fillColor="#FFFFFF"\n'
+                  '        android:pathData="M19.14,12.94c0.04,-0.31 0.06,-0.63 0.06,-0.94 0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.03,-0.7 -1.62,-0.94L14.4,2.81c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41L9.25,5.35C8.66,5.59 8.12,5.92 7.63,6.29L5.24,5.33c-0.22,-0.08 -0.47,0 -0.59,0.22L2.74,8.87C2.62,9.08 2.66,9.34 2.86,9.48l2.03,1.58C4.84,11.36 4.8,11.69 4.8,12s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61l-2.01,-1.58zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6 3.6,1.62 3.6,3.6 -1.62,3.6 -3.6,3.6z" />\n'
+                  '</vector>\n'
+              ),
+              "android/app/src/main/res/layout/widget_today.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                  '    android:id="@+id/widget_root"\n'
+                  '    android:layout_width="match_parent"\n'
+                  '    android:layout_height="match_parent"\n'
+                  '    android:orientation="vertical"\n'
+                  '    android:padding="14dp"\n'
+                  '    android:background="@drawable/widget_bg_dark">\n'
+                  '    <LinearLayout\n'
+                  '        android:layout_width="match_parent"\n'
+                  '        android:layout_height="wrap_content"\n'
+                  '        android:orientation="horizontal"\n'
+                  '        android:gravity="center_vertical"\n'
+                  '        android:paddingBottom="10dp">\n'
+                  '        <LinearLayout\n'
+                  '            android:id="@+id/widget_header_click_area"\n'
+                  '            android:layout_width="0dp"\n'
+                  '            android:layout_height="wrap_content"\n'
+                  '            android:layout_weight="1"\n'
+                  '            android:orientation="vertical">\n'
+                  '            <LinearLayout\n'
+                  '                android:layout_width="wrap_content"\n'
+                  '                android:layout_height="wrap_content"\n'
+                  '                android:orientation="horizontal"\n'
+                  '                android:gravity="center_vertical">\n'
+                  '                <TextView\n'
+                  '                    android:id="@+id/widget_header_today"\n'
+                  '                    android:layout_width="wrap_content"\n'
+                  '                    android:layout_height="wrap_content"\n'
+                  '                    android:text="Today"\n'
+                  '                    android:textColor="#0EA5E9"\n'
+                  '                    android:textSize="13sp"\n'
+                  '                    android:textStyle="bold" />\n'
+                  '                <TextView\n'
+                  '                    android:layout_width="wrap_content"\n'
+                  '                    android:layout_height="wrap_content"\n'
+                  '                    android:text=" · "\n'
+                  '                    android:textColor="#64748B"\n'
+                  '                    android:textSize="12sp" />\n'
+                  '                <TextView\n'
+                  '                    android:id="@+id/widget_header_date"\n'
+                  '                    android:layout_width="wrap_content"\n'
+                  '                    android:layout_height="wrap_content"\n'
+                  '                    android:textColor="#F8FAFC"\n'
+                  '                    android:textSize="13sp"\n'
+                  '                    android:textStyle="bold"\n'
+                  '                    android:maxLines="1"\n'
+                  '                    android:ellipsize="end" />\n'
+                  '            </LinearLayout>\n'
+                  '            <TextView\n'
+                  '                android:id="@+id/widget_header_summary"\n'
+                  '                android:layout_width="wrap_content"\n'
+                  '                android:layout_height="wrap_content"\n'
+                  '                android:textColor="#94A3B8"\n'
+                  '                android:textSize="11sp"\n'
+                  '                android:fontFamily="monospace"\n'
+                  '                android:maxLines="1"\n'
+                  '                android:ellipsize="end" />\n'
+                  '        </LinearLayout>\n'
+                  '        <ImageButton\n'
+                  '            android:id="@+id/widget_settings_btn"\n'
+                  '            android:layout_width="32dp"\n'
+                  '            android:layout_height="32dp"\n'
+                  '            android:background="@drawable/widget_gear_bg_dark"\n'
+                  '            android:src="@drawable/ic_widget_settings"\n'
+                  '            android:scaleType="centerInside"\n'
+                  '            android:contentDescription="Widget settings" />\n'
+                  '    </LinearLayout>\n'
+                  '    <FrameLayout\n'
+                  '        android:layout_width="match_parent"\n'
+                  '        android:layout_height="0dp"\n'
+                  '        android:layout_weight="1">\n'
+                  '        <ListView\n'
+                  '            android:id="@+id/widget_list"\n'
+                  '            android:layout_width="match_parent"\n'
+                  '            android:layout_height="match_parent"\n'
+                  '            android:divider="@android:color/transparent"\n'
+                  '            android:dividerHeight="6dp"\n'
+                  '            android:scrollbars="none" />\n'
+                  '        <TextView\n'
+                  '            android:id="@+id/widget_empty"\n'
+                  '            android:layout_width="match_parent"\n'
+                  '            android:layout_height="match_parent"\n'
+                  '            android:gravity="center"\n'
+                  '            android:padding="12dp"\n'
+                  '            android:text="Rest day — no workouts scheduled"\n'
+                  '            android:textColor="#94A3B8"\n'
+                  '            android:textSize="12sp"\n'
+                  '            android:background="@drawable/widget_row_bg_dark"\n'
+                  '            android:visibility="gone" />\n'
+                  '    </FrameLayout>\n'
+                  '</LinearLayout>\n'
+              ),
+              "android/app/src/main/res/layout/widget_row_item.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                  '    android:id="@+id/widget_row_root"\n'
+                  '    android:layout_width="match_parent"\n'
+                  '    android:layout_height="wrap_content"\n'
+                  '    android:orientation="horizontal"\n'
+                  '    android:gravity="center_vertical"\n'
+                  '    android:paddingLeft="10dp"\n'
+                  '    android:paddingRight="10dp"\n'
+                  '    android:paddingTop="8dp"\n'
+                  '    android:paddingBottom="8dp"\n'
+                  '    android:background="@drawable/widget_row_bg_dark">\n'
+                  '    <ImageView\n'
+                  '        android:id="@+id/row_accent"\n'
+                  '        android:layout_width="4dp"\n'
+                  '        android:layout_height="30dp"\n'
+                  '        android:layout_marginEnd="10dp"\n'
+                  '        android:src="@drawable/widget_accent_pill"\n'
+                  '        android:contentDescription="@null" />\n'
+                  '    <LinearLayout\n'
+                  '        android:layout_width="0dp"\n'
+                  '        android:layout_height="wrap_content"\n'
+                  '        android:layout_weight="1"\n'
+                  '        android:orientation="vertical">\n'
+                  '        <LinearLayout\n'
+                  '            android:layout_width="match_parent"\n'
+                  '            android:layout_height="wrap_content"\n'
+                  '            android:orientation="horizontal"\n'
+                  '            android:gravity="center_vertical">\n'
+                  '            <TextView\n'
+                  '                android:id="@+id/row_title"\n'
+                  '                android:layout_width="0dp"\n'
+                  '                android:layout_height="wrap_content"\n'
+                  '                android:layout_weight="1"\n'
+                  '                android:textColor="#F8FAFC"\n'
+                  '                android:textSize="13sp"\n'
+                  '                android:textStyle="bold"\n'
+                  '                android:maxLines="1"\n'
+                  '                android:ellipsize="end" />\n'
+                  '            <TextView\n'
+                  '                android:id="@+id/row_badge"\n'
+                  '                android:layout_width="wrap_content"\n'
+                  '                android:layout_height="wrap_content"\n'
+                  '                android:layout_marginStart="8dp"\n'
+                  '                android:textColor="#0EA5E9"\n'
+                  '                android:textSize="10sp"\n'
+                  '                android:fontFamily="monospace"\n'
+                  '                android:textStyle="bold"\n'
+                  '                android:maxLines="1" />\n'
+                  '        </LinearLayout>\n'
+                  '        <TextView\n'
+                  '            android:id="@+id/row_subtitle"\n'
+                  '            android:layout_width="match_parent"\n'
+                  '            android:layout_height="wrap_content"\n'
+                  '            android:layout_marginTop="2dp"\n'
+                  '            android:textColor="#94A3B8"\n'
+                  '            android:textSize="11sp"\n'
+                  '            android:fontFamily="monospace"\n'
+                  '            android:maxLines="1"\n'
+                  '            android:ellipsize="end" />\n'
+                  '    </LinearLayout>\n'
+                  '</LinearLayout>\n'
+              ),
+              "android/app/src/main/res/xml/today_widget_info.xml": (
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                  '    android:description="@string/widget_description"\n'
+                  '    android:initialLayout="@layout/widget_today"\n'
+                  '    android:minWidth="250dp"\n'
+                  '    android:minHeight="110dp"\n'
+                  '    android:minResizeWidth="180dp"\n'
+                  '    android:minResizeHeight="110dp"\n'
+                  '    android:targetCellWidth="4"\n'
+                  '    android:targetCellHeight="2"\n'
+                  '    android:resizeMode="horizontal|vertical"\n'
+                  '    android:updatePeriodMillis="1800000"\n'
+                  '    android:widgetCategory="home_screen" />\n'
+              ),
+          }
+
+          for path, xml_content in widget_files.items():
+              with open(path, "w", encoding="utf-8") as wf:
+                  wf.write(xml_content)
           PYEOF
 
       - name: Configure Release Signing Keystore & Version in build.gradle

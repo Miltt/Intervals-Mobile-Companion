@@ -5,10 +5,17 @@ import {
   Dumbbell,
   Footprints,
   Sparkles,
+  StickyNote,
   Waves,
   XCircle,
 } from 'lucide-react';
-import { CompletedActivity, PlannedWorkout, SportType } from '../types/intervals';
+import {
+  CalendarNote,
+  CompletedActivity,
+  PlannedWorkout,
+  SportType,
+} from '../types/intervals';
+import { hexToRgba, normalizeNoteColor } from '../utils/formatters';
 
 interface CompletedCardProps {
   activity: CompletedActivity;
@@ -333,6 +340,145 @@ export const PlannedWorkoutCard: React.FC<PlannedCardProps> = ({
           </div>
         )}
       </div>
+    </button>
+  );
+};
+
+interface CalendarNoteCardProps {
+  note: CalendarNote;
+  isSelected?: boolean;
+  isLight?: boolean;
+  showDateBadge?: boolean;
+  onSelect: (note: CalendarNote) => void;
+  t?: (key: string, params?: Record<string, string | number>) => string;
+}
+
+export function getReadableNoteAccent(hex: string, isLight: boolean): string {
+  const clean = normalizeNoteColor(hex).slice(1);
+  let r = parseInt(clean.slice(0, 2), 16);
+  let g = parseInt(clean.slice(2, 4), 16);
+  let b = parseInt(clean.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+  if (!isLight && lum < 0.45) {
+    // Lift dark accents in dark mode for crisp legibility
+    const boost = 0.35;
+    r = Math.round(r + (255 - r) * boost);
+    g = Math.round(g + (255 - g) * boost);
+    b = Math.round(b + (255 - b) * boost);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  if (isLight && lum > 0.78) {
+    // Deepen pale accents in light mode
+    const factor = 0.65;
+    r = Math.round(r * factor);
+    g = Math.round(g * factor);
+    b = Math.round(b * factor);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  return `#${clean}`;
+}
+
+export const CalendarNoteCard: React.FC<CalendarNoteCardProps> = ({
+  note,
+  isSelected = false,
+  isLight = false,
+  showDateBadge = false,
+  onSelect,
+  t,
+}) => {
+  const accentColor = getReadableNoteAccent(note.color, isLight);
+  const bgTint = hexToRgba(note.color, isLight ? 0.09 : 0.14);
+  const borderTint = hexToRgba(note.color, isSelected ? 0.85 : isLight ? 0.25 : 0.35);
+
+  const isMultiDay = note.endDate > note.date;
+  const formatShortDate = (iso: string) =>
+    new Date(`${iso}T12:00:00`).toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+    });
+
+  const dateBadgeText = note.forWeek
+    ? t
+      ? t('note.weekly')
+      : 'Week Note'
+    : isMultiDay
+    ? `${formatShortDate(note.date)} – ${formatShortDate(note.endDate)}`
+    : showDateBadge
+    ? formatShortDate(note.date)
+    : null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(note)}
+      style={{
+        backgroundColor: bgTint,
+        borderColor: borderTint,
+      }}
+      className={`w-full text-left rounded-xl border px-3 py-2 transition-all cursor-pointer group ${
+        isSelected ? 'ring-1 ring-cyan-400/60 shadow-md' : 'hover:brightness-110'
+      }`}
+    >
+      <div className="flex items-center justify-center gap-1.5 min-w-0">
+        <StickyNote
+          className="w-3.5 h-3.5 shrink-0 opacity-90"
+          style={{ color: accentColor }}
+        />
+        <span
+          style={{ color: accentColor }}
+          className="text-xs font-bold tracking-tight truncate"
+        >
+          {note.name}
+        </span>
+      </div>
+
+      {(dateBadgeText || note.availability) && (
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5 text-[10px] font-mono">
+          {dateBadgeText && (
+            <span
+              className={`px-1.5 py-0.5 rounded-md ${
+                isLight
+                  ? 'bg-white/75 text-slate-600'
+                  : 'bg-black/25 text-slate-300'
+              }`}
+            >
+              {dateBadgeText}
+            </span>
+          )}
+          {note.availability && note.availability !== 'available' && (
+            <span
+              className={`px-1.5 py-0.5 rounded-md font-semibold ${
+                note.availability === 'unavailable'
+                  ? isLight
+                    ? 'bg-rose-100 text-rose-700'
+                    : 'bg-rose-500/20 text-rose-300'
+                  : isLight
+                  ? 'bg-amber-100 text-amber-700'
+                  : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              {note.availability === 'unavailable'
+                ? t
+                  ? t('note.unavailable')
+                  : 'Unavailable'
+                : t
+                ? t('note.limited')
+                : 'Limited'}
+            </span>
+          )}
+        </div>
+      )}
+
+      {note.description && (
+        <p
+          className={`mt-1 text-[11px] text-center line-clamp-2 leading-snug ${
+            isLight ? 'text-slate-600' : 'text-slate-300/90'
+          }`}
+        >
+          {note.description}
+        </p>
+      )}
     </button>
   );
 };

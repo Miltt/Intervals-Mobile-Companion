@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  CalendarClock,
   CalendarRange,
   CheckCircle2,
   ChevronDown,
@@ -14,14 +15,18 @@ import {
   HelpCircle,
   Languages,
   Laptop,
+  LayoutGrid,
   LogOut,
   Mail,
   Moon,
+  Plus,
   RefreshCw,
+  Settings as SettingsIcon,
   Share2,
   Shield,
   ShieldCheck,
   Star,
+  StickyNote,
   Sun,
   User,
   Wifi,
@@ -30,15 +35,24 @@ import {
   AppSettings,
   ThemeMode,
   UnitSystem,
+  WidgetDisplayMode,
 } from '../types/settings';
 import { LocaleMeta } from '../i18n/useTranslation';
 import { requestNotificationPermission } from '../utils/notifications';
 import { sanitizeHttpsAvatarUrl } from '../utils/intervalsClient';
+import { toLocalIsoDate } from '../utils/formatters';
+import {
+  isNativeWidgetPinSupported,
+  requestPinAndroidWidget,
+  resolveWidgetPreviewForDate,
+  WidgetSnapshotPayload,
+} from '../utils/widgetBridge';
 
 export type SettingsSubMenu =
   | null
   | 'account'
   | 'notifications'
+  | 'widget'
   | 'language'
   | 'appearance'
   | 'sync'
@@ -91,6 +105,12 @@ const FAQ_ITEMS = [
     answer:
       'Under Settings → Notifications, enable the Daily Morning Workout Digest and pick your preferred reminder time. The app schedules local device notifications summarizing your planned workouts for each upcoming training day.',
   },
+  {
+    id: 'home-widget',
+    question: 'How does the Android Home Screen Widget stay up to date?',
+    answer:
+      'The Today widget displays whatever workouts and Calendar Notes the app currently has synced — without extra background API requests. At midnight it automatically rolls over to the new day from your cached schedule, and clears immediately if you sign out.',
+  },
 ];
 
 interface SettingsScreenProps {
@@ -100,6 +120,8 @@ interface SettingsScreenProps {
   lastSyncLabel: string;
   nextSyncLabel: string;
   scheduledDigestCount?: number;
+  widgetPreviewSnapshot?: WidgetSnapshotPayload;
+  todayIso?: string;
   t: (key: string, params?: Record<string, string | number>) => string;
   availableLanguages: LocaleMeta[];
   activeSubMenu: SettingsSubMenu;
@@ -118,6 +140,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   lastSyncLabel,
   nextSyncLabel,
   scheduledDigestCount = 0,
+  widgetPreviewSnapshot,
+  todayIso,
   t,
   availableLanguages,
   activeSubMenu,
@@ -132,6 +156,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [showLogoutConfirm, setShowLogoutConfirm] = useState<boolean>(false);
   const [openFaqId, setOpenFaqId] = useState<string | null>('oauth-sync');
   const [avatarLoadError, setAvatarLoadError] = useState<boolean>(false);
+  const [widgetPinHint, setWidgetPinHint] = useState<'idle' | 'requested' | 'manual'>('idle');
 
   const safeAvatarUrl = useMemo(
     () => sanitizeHttpsAvatarUrl(settings.athleteAvatarUrl),
@@ -242,12 +267,43 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const subMenuTitleMap: Record<Exclude<SettingsSubMenu, null>, string> = {
     account: t('settings.menu.account'),
     notifications: t('settings.menu.notifications'),
+    widget: t('settings.menu.widget'),
     language: t('settings.menu.language'),
     appearance: t('settings.menu.appearance'),
     sync: t('settings.menu.sync'),
     terms: t('settings.menu.terms'),
     about: 'About, Help & FAQ',
   };
+
+  const resolvedTodayIso = todayIso || toLocalIsoDate(new Date());
+  const widgetPreview = useMemo(() => {
+    if (!widgetPreviewSnapshot) return null;
+    return resolveWidgetPreviewForDate(widgetPreviewSnapshot, resolvedTodayIso);
+  }, [widgetPreviewSnapshot, resolvedTodayIso]);
+
+  const widgetHeaderDateLabel = useMemo(() => {
+    const [y, m, d] = resolvedTodayIso.split('-').map(Number);
+    const dt = new Date(y, (m || 1) - 1, d || 1);
+    const weekday = dt.toLocaleDateString('en-US', { weekday: 'short' });
+    const month = dt.toLocaleDateString('en-US', { month: 'short' });
+    return `${weekday} ${dt.getDate()} ${month}`;
+  }, [resolvedTodayIso]);
+
+  const widgetFallbackDateLabel = useMemo(() => {
+    if (!widgetPreview?.fallbackDateIso) return '';
+    const [y, m, d] = widgetPreview.fallbackDateIso.split('-').map(Number);
+    const dt = new Date(y, (m || 1) - 1, d || 1);
+    const weekday = dt.toLocaleDateString('en-US', { weekday: 'short' });
+    const month = dt.toLocaleDateString('en-US', { month: 'short' });
+    return `${weekday} ${dt.getDate()} ${month}`;
+  }, [widgetPreview?.fallbackDateIso]);
+
+  const widgetModeShortLabel =
+    settings.widgetDisplayMode === 'planned'
+      ? t('widget.mode.planned')
+      : settings.widgetDisplayMode === 'completed'
+      ? t('widget.mode.completed')
+      : t('widget.mode.all');
 
   return (
     <div className="space-y-4 pt-1 pb-10">
@@ -394,7 +450,32 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
 
-          {/* 3. Language */}
+          {/* 3. Home Screen Widget */}
+          <button
+            type="button"
+            onClick={() => onSelectSubMenu('widget')}
+            className={getMenuItemClass('widget')}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                <LayoutGrid className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold truncate">
+                  {t('settings.menu.widget')}
+                </div>
+                <div className={subTextClass}>
+                  {widgetModeShortLabel} ·{' '}
+                  {settings.widgetShowNotes
+                    ? t('widget.summary.notes_on')
+                    : t('widget.summary.notes_off')}
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
+
+          {/* 4. Language */}
           <button
             type="button"
             onClick={() => onSelectSubMenu('language')}
@@ -991,6 +1072,357 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-MENU: HOME SCREEN WIDGET */}
+      {effectiveSubMenu === 'widget' && (
+        <div className="space-y-4">
+          {/* 1. Live Android Widget Preview */}
+          <div className={cardClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <LayoutGrid className="w-4 h-4 text-sky-500" />
+                <span className={labelClass}>{t('widget.preview.title')}</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400">
+                4×2 · Resizable
+              </span>
+            </div>
+
+            {/* Wallpaper backdrop simulating Android home screen */}
+            <div
+              className={`rounded-3xl p-3.5 border ${
+                isLight
+                  ? 'bg-gradient-to-br from-sky-100/80 via-indigo-50/70 to-slate-100 border-slate-200/80'
+                  : 'bg-gradient-to-br from-[#0c1220] via-[#101627] to-[#0a0d16] border-slate-800/80'
+              }`}
+            >
+              {/* Material You Widget Card */}
+              <div
+                className={`rounded-[22px] border p-3.5 space-y-2.5 shadow-lg ${
+                  isLight
+                    ? 'bg-white/95 border-slate-200/90 text-slate-900'
+                    : 'bg-[#151821]/95 border-[#252b3b] text-slate-100'
+                }`}
+              >
+                {/* Widget Header */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold tracking-tight text-sky-500">
+                        {t('calendar.today')}
+                      </span>
+                      <span className="text-[11px] text-slate-400">·</span>
+                      <span
+                        className={`text-xs font-bold truncate ${
+                          isLight ? 'text-slate-800' : 'text-slate-100'
+                        }`}
+                      >
+                        {widgetHeaderDateLabel}
+                      </span>
+                    </div>
+                    {widgetPreview && (
+                      <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                        {!settings.isLoggedIn
+                          ? t('widget.preview.signed_out_sub')
+                          : widgetPreview.isFallbackNextUp && widgetFallbackDateLabel
+                          ? `${t('widget.preview.next_up')} · ${widgetFallbackDateLabel}`
+                          : widgetPreview.rows.length > 0
+                          ? [
+                              widgetPreview.plannedCount > 0
+                                ? `${widgetPreview.plannedCount}P`
+                                : null,
+                              widgetPreview.completedCount > 0
+                                ? `${widgetPreview.completedCount}✓`
+                                : null,
+                              widgetPreview.notesCount > 0
+                                ? `${widgetPreview.notesCount}N`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : t('widget.preview.rest_day_short')}
+                      </div>
+                    )}
+                  </div>
+                  <div
+                    className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                      isLight
+                        ? 'bg-slate-100 text-slate-500'
+                        : 'bg-[#1e222d] text-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <SettingsIcon className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+
+                {/* Widget Scrollable List Preview */}
+                {!settings.isLoggedIn ? (
+                  <div
+                    className={`rounded-xl px-3 py-4 text-center text-xs ${
+                      isLight
+                        ? 'bg-slate-50 text-slate-500'
+                        : 'bg-[#1e222d] text-slate-400'
+                    }`}
+                  >
+                    {t('widget.preview.sign_in_prompt')}
+                  </div>
+                ) : widgetPreview && widgetPreview.rows.length > 0 ? (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                    {widgetPreview.rows.map((row) => (
+                      <div
+                        key={`${row.type}-${row.id}`}
+                        className={`rounded-xl px-2.5 py-2 flex items-center gap-2.5 ${
+                          isLight ? 'bg-slate-50/95' : 'bg-[#1e222d]'
+                        }`}
+                      >
+                        <div
+                          className="w-1 self-stretch rounded-full shrink-0 min-h-[28px]"
+                          style={{ backgroundColor: row.accentColor }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-xs font-bold truncate ${
+                                isLight ? 'text-slate-900' : 'text-slate-100'
+                              }`}
+                            >
+                              {row.title}
+                            </span>
+                            <span
+                              className={`text-[10px] font-mono font-semibold shrink-0 ${
+                                row.type === 'completed'
+                                  ? 'text-emerald-500'
+                                  : row.type === 'note'
+                                  ? 'text-amber-500'
+                                  : 'text-sky-500'
+                              }`}
+                            >
+                              {row.badge}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                            {row.subtitle}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div
+                    className={`rounded-xl px-3 py-4 text-center text-xs ${
+                      isLight
+                        ? 'bg-slate-50 text-slate-500'
+                        : 'bg-[#1e222d] text-slate-400'
+                    }`}
+                  >
+                    {t('widget.preview.empty_today')}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <p className={subTextClass}>{t('widget.preview.hint')}</p>
+          </div>
+
+          {/* 2. Widget Content Parameters */}
+          <div className={cardClass}>
+            <div className="flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-cyan-500" />
+              <span className={labelClass}>{t('widget.settings.content_title')}</span>
+            </div>
+
+            {/* Display Mode: All Today / Planned Only / Completed Only */}
+            <div className="space-y-2">
+              <div className="text-sm font-semibold">
+                {t('widget.settings.display_mode')}
+              </div>
+              <div
+                className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${
+                  isLight
+                    ? 'bg-slate-100 border-slate-200'
+                    : 'bg-[#0f1117] border-slate-800'
+                }`}
+              >
+                {(
+                  [
+                    { id: 'all', label: t('widget.mode.all') },
+                    { id: 'planned', label: t('widget.mode.planned') },
+                    { id: 'completed', label: t('widget.mode.completed') },
+                  ] as { id: WidgetDisplayMode; label: string }[]
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({ widgetDisplayMode: mode.id });
+                      flashSaved(t('widget.feedback.updated'));
+                    }}
+                    className={`py-2 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      settings.widgetDisplayMode === mode.id
+                        ? 'bg-cyan-600 text-white shadow-xs'
+                        : isLight
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+              <p className={subTextClass}>
+                {settings.widgetDisplayMode === 'all'
+                  ? t('widget.mode.all_desc')
+                  : settings.widgetDisplayMode === 'planned'
+                  ? t('widget.mode.planned_desc')
+                  : t('widget.mode.completed_desc')}
+              </p>
+            </div>
+
+            {/* Include Calendar Notes Toggle */}
+            <div
+              className={`pt-3 border-t flex items-center justify-between gap-3 ${
+                isLight ? 'border-slate-100' : 'border-slate-800/80'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <StickyNote className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">
+                    {t('widget.settings.show_notes')}
+                  </div>
+                  <div className={subTextClass}>
+                    {t('widget.settings.show_notes_desc')}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.widgetShowNotes}
+                onClick={() => {
+                  onUpdateSettings({ widgetShowNotes: !settings.widgetShowNotes });
+                  flashSaved(t('widget.feedback.updated'));
+                }}
+                className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+                  settings.widgetShowNotes
+                    ? 'bg-cyan-600'
+                    : isLight
+                    ? 'bg-slate-300'
+                    : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    settings.widgetShowNotes ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Rest-Day "Next Up" Fallback Toggle */}
+            <div
+              className={`pt-3 border-t flex items-center justify-between gap-3 ${
+                isLight ? 'border-slate-100' : 'border-slate-800/80'
+              } ${settings.widgetDisplayMode === 'completed' ? 'opacity-50' : ''}`}
+            >
+              <div className="min-w-0">
+                <div className="text-sm font-semibold">
+                  {t('widget.settings.next_upcoming')}
+                </div>
+                <div className={subTextClass}>
+                  {t('widget.settings.next_upcoming_desc')}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                disabled={settings.widgetDisplayMode === 'completed'}
+                aria-checked={settings.widgetShowNextUpcoming}
+                onClick={() => {
+                  onUpdateSettings({
+                    widgetShowNextUpcoming: !settings.widgetShowNextUpcoming,
+                  });
+                  flashSaved(t('widget.feedback.updated'));
+                }}
+                className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                  settings.widgetDisplayMode === 'completed'
+                    ? 'cursor-not-allowed'
+                    : 'cursor-pointer'
+                } ${
+                  settings.widgetShowNextUpcoming &&
+                  settings.widgetDisplayMode !== 'completed'
+                    ? 'bg-cyan-600'
+                    : isLight
+                    ? 'bg-slate-300'
+                    : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    settings.widgetShowNextUpcoming &&
+                    settings.widgetDisplayMode !== 'completed'
+                      ? 'translate-x-5'
+                      : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Add Widget to Home Screen Action */}
+          <div className={cardClass}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Plus className="w-4 h-4 text-emerald-500" />
+                <span className={labelClass}>{t('widget.pin.title')}</span>
+              </div>
+              {isNativeWidgetPinSupported() && (
+                <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  Android Ready
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const res = requestPinAndroidWidget();
+                if (res === 'requested') {
+                  setWidgetPinHint('requested');
+                  flashSaved(t('widget.pin.requested_toast'));
+                } else {
+                  setWidgetPinHint('manual');
+                }
+              }}
+              className="w-full py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 active:scale-[0.99] text-white text-sm font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('widget.pin.button')}</span>
+            </button>
+
+            {widgetPinHint === 'requested' && (
+              <div className="rounded-xl p-3 bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-400">
+                {t('widget.pin.requested_hint')}
+              </div>
+            )}
+
+            {widgetPinHint === 'manual' && (
+              <div
+                className={`rounded-xl p-3 border text-xs leading-relaxed ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200 text-slate-600'
+                    : 'bg-[#10131b] border-slate-800 text-slate-300'
+                }`}
+              >
+                {t('widget.pin.manual_hint')}
+              </div>
+            )}
+
+            <p className={subTextClass}>{t('widget.freshness_note')}</p>
           </div>
         </div>
       )}

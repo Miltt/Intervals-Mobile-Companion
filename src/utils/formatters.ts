@@ -2,7 +2,10 @@ import {
   ActivityIntervalSplit,
   ActivityStreamPoint,
   CalendarDay,
+  CalendarNote,
+  CalendarNoteAttachment,
   CompletedActivity,
+  NoteAvailability,
   PlannedWorkout,
   SportType,
   TrainingZone,
@@ -118,16 +121,45 @@ export function formatDurationCompact(sec: number): string {
 
 export function formatPaceSecPerKm(secPerKm: number): string {
   if (!secPerKm || secPerKm <= 0) return '—';
-  const mins = Math.floor(secPerKm / 60);
-  const secs = Math.round(secPerKm % 60);
+  const total = Math.round(secPerKm);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
   return `${mins}:${String(secs).padStart(2, '0')}/km`;
 }
 
 export function formatPaceShort(secPerKm: number): string {
   if (!secPerKm || secPerKm <= 0) return '—';
-  const mins = Math.floor(secPerKm / 60);
-  const secs = Math.round(secPerKm % 60);
+  const total = Math.round(secPerKm);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
   return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatPaceShortForUnits(
+  secPerKm: number,
+  units: 'metric' | 'imperial' = 'metric'
+): string {
+  if (!secPerKm || secPerKm <= 0) return '—';
+  const adjusted = units === 'imperial' ? secPerKm * 1.60934 : secPerKm;
+  return formatPaceShort(adjusted);
+}
+
+export function formatPaceRangeForUnits(
+  fastSecPerKm?: number,
+  slowSecPerKm?: number,
+  units: 'metric' | 'imperial' = 'metric'
+): string {
+  if (!fastSecPerKm || fastSecPerKm <= 0) return '';
+  const unitFactor = units === 'imperial' ? 1.60934 : 1;
+  const suffix = units === 'imperial' ? '/mi' : '/km';
+  const rawFast = Math.round(fastSecPerKm * unitFactor);
+  const rawSlow = Math.round((slowSecPerKm && slowSecPerKm > 0 ? slowSecPerKm : fastSecPerKm) * unitFactor);
+  const fast = Math.min(rawFast, rawSlow);
+  const slow = Math.max(rawFast, rawSlow);
+  if (Math.abs(slow - fast) <= 1) {
+    return `${formatPaceShort(fast)}${suffix}`;
+  }
+  return `${formatPaceShort(fast)}–${formatPaceShort(slow)}${suffix}`;
 }
 
 export function formatRelativeSyncTime(
@@ -333,41 +365,122 @@ function parseWorkoutDocSteps(
     const distMeters = Number(rawStep.distance || 0);
     const distKm = distMeters > 0 ? Number((distMeters / 1000).toFixed(2)) : Number(((dur / thresholdSecPerKm) * 0.85).toFixed(2));
 
-    // Extract target intensity % from pace, power, or hr object if available
+    // Extract target intensity from Intervals.icu pace / _pace / power / hr objects
     const paceObj = rawStep.pace as Record<string, unknown> | undefined;
+    const resolvedPaceObj = rawStep._pace as Record<string, unknown> | undefined;
     const powerObj = rawStep.power as Record<string, unknown> | undefined;
     const hrObj = rawStep.hr as Record<string, unknown> | undefined;
 
-    let pctMin = Number(paceObj?.start || powerObj?.start || hrObj?.start || paceObj?.value || powerObj?.value || 0);
-    let pctMax = Number(paceObj?.end || powerObj?.end || hrObj?.end || paceObj?.value || powerObj?.value || 0);
+    const paceUnits = String(paceObj?.units || '').toLowerCase();
+    const rawPaceStart = Number(paceObj?.start || paceObj?.value || 0);
+    const rawPaceEnd = Number(paceObj?.end || paceObj?.value || 0);
+    const hasExplicitPacePct =
+      (rawPaceStart > 0 || rawPaceEnd > 0) &&
+      (paceUnits.includes('%') || (!paceUnits && Math.max(rawPaceStart, rawPaceEnd) >= 20));
+    const hasExplicitPaceSpeed =
+      (rawPaceStart > 0 || rawPaceEnd > 0) &&
+      (paceUnits.includes('m/s') || (!paceUnits && Math.max(rawPaceStart, rawPaceEnd) < 20));
 
-    if (pctMin <= 0 && pctMax <= 0) {
+    const resSpeedStart = Number(resolvedPaceObj?.start || resolvedPaceObj?.value || 0);
+    const resSpeedEnd = Number(resolvedPaceObj?.end || resolvedPaceObj?.value || 0);
+    const hasResolvedSpeed =
+      (resSpeedStart > 0.5 && resSpeedStart < 15) || (resSpeedEnd > 0.5 && resSpeedEnd < 15);
+
+    const hasPowerTarget = Number(powerObj?.start || powerObj?.end || powerObj?.value || 0) > 0;
+    const hasHrTarget = Number(hrObj?.start || hrObj?.end || hrObj?.value || 0) > 0;
+    const hasPaceTarget = hasExplicitPacePct || hasExplicitPaceSpeed || hasResolvedSpeed;
+
+    let pctMin = 0;
+    let pctMax = 0;
+    let paceFastSec = 0;
+    let paceSlowSec = 0;
+
+    if (hasExplicitPacePct) {
+      pctMin = rawPaceStart > 0 ? rawPaceStart : rawPaceEnd;
+      pctMax = rawPaceEnd > 0 ? rawPaceEnd : rawPaceStart;
+      if (pctMin > pctMax) [pctMin, pctMax] = [pctMax, pctMin];
+      if (hasResolvedSpeed) {
+        const s1 = resSpeedStart > 0.5 ? resSpeedStart : resSpeedEnd;
+        const s2 = resSpeedEnd > 0.5 ? resSpeedEnd : resSpeedStart;
+        paceFastSec = Math.round(1000 / Math.max(s1, s2));
+        paceSlowSec = Math.round(1000 / Math.min(s1, s2));
+      } else {
+        paceFastSec = Math.round(thresholdSecPerKm / (Math.max(40, pctMax) / 100));
+        paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(40, pctMin) / 100));
+      }
+    } else if (hasExplicitPaceSpeed || hasResolvedSpeed) {
+      const s1 = hasResolvedSpeed
+        ? resSpeedStart > 0.5
+          ? resSpeedStart
+          : resSpeedEnd
+        : rawPaceStart > 0
+        ? rawPaceStart
+        : rawPaceEnd;
+      const s2 = hasResolvedSpeed
+        ? resSpeedEnd > 0.5
+          ? resSpeedEnd
+          : resSpeedStart
+        : rawPaceEnd > 0
+        ? rawPaceEnd
+        : rawPaceStart;
+      const fastMs = Math.max(s1, s2);
+      const slowMs = Math.min(s1, s2);
+      paceFastSec = Math.round(1000 / fastMs);
+      paceSlowSec = Math.round(1000 / slowMs);
+      const thresholdMs = 1000 / thresholdSecPerKm;
+      pctMin = Math.round((slowMs / thresholdMs) * 100);
+      pctMax = Math.round((fastMs / thresholdMs) * 100);
+    } else if (hasPowerTarget || hasHrTarget) {
+      const targetObj = hasPowerTarget ? powerObj : hrObj;
+      pctMin = Number(targetObj?.start || targetObj?.value || 0);
+      pctMax = Number(targetObj?.end || targetObj?.value || 0);
+      if (pctMax <= 0) pctMax = pctMin;
+      if (pctMin <= 0) pctMin = pctMax;
+      if (pctMin > pctMax) [pctMin, pctMax] = [pctMax, pctMin];
+      paceFastSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMax) / 100));
+      paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMin) / 100));
+    } else {
+      // Unspecified target (e.g., easy recovery / walk break)
       const isWarmupOrCooldown = Boolean(rawStep.warmup || rawStep.cooldown);
-      const basePct = isWarmupOrCooldown ? 72 : defaultIntensityPct || 80;
-      pctMin = Math.max(60, basePct - 3);
-      pctMax = Math.min(115, basePct + 3);
-    } else if (pctMax <= 0) {
-      pctMax = pctMin;
-    } else if (pctMin <= 0) {
-      pctMin = pctMax;
+      const basePct = isWarmupOrCooldown ? 70 : Math.min(68, defaultIntensityPct || 65);
+      pctMin = Math.max(55, basePct - 2);
+      pctMax = Math.min(115, basePct + 2);
+      paceFastSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMax) / 100));
+      paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMin) / 100));
     }
 
     const avgPct = (pctMin + pctMax) / 2;
     const zone = inferZoneFromPct(avgPct);
     const color = zoneColor(zone);
-
-    const paceFastSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMax) / 100));
-    const paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMin) / 100));
     const paceMidSec = Math.round((paceFastSec + paceSlowSec) / 2);
 
-    const stepText = String(
-      rawStep.text ||
-        (rawStep.warmup
-          ? 'Warmup'
-          : rawStep.cooldown
-          ? 'Cooldown'
-          : `${formatDurationCompact(dur)} @ ${Math.round(avgPct)}%`)
-    );
+    const roundedMin = Math.round(pctMin);
+    const roundedMax = Math.round(pctMax);
+    const pctRangeLabel =
+      roundedMin === roundedMax ? `${roundedMin}%` : `${roundedMin}–${roundedMax}%`;
+
+    const paceRangeLabel = hasPaceTarget
+      ? formatPaceRangeForUnits(paceFastSec, paceSlowSec, 'metric')
+      : '';
+
+    const rawText = typeof rawStep.text === 'string' ? rawStep.text.trim() : '';
+    const durLabel = formatDurationCompact(dur);
+    let stepText = rawText;
+    if (!stepText) {
+      if (rawStep.warmup) {
+        stepText = hasPaceTarget ? `Warmup · ${durLabel} @ ${pctRangeLabel}` : `Warmup · ${durLabel}`;
+      } else if (rawStep.cooldown) {
+        stepText = hasPaceTarget ? `Cooldown · ${durLabel} @ ${pctRangeLabel}` : `Cooldown · ${durLabel}`;
+      } else if (hasPaceTarget) {
+        stepText = `${durLabel} @ ${pctRangeLabel}`;
+      } else if (hasHrTarget) {
+        stepText = `${durLabel} @ ${pctRangeLabel} HR`;
+      } else if (hasPowerTarget) {
+        stepText = `${durLabel} @ ${pctRangeLabel} Power`;
+      } else {
+        stepText = durLabel;
+      }
+    }
 
     const startSec = cursorSec;
     const endSec = cursorSec + dur;
@@ -380,23 +493,26 @@ function parseWorkoutDocSteps(
       startSec,
       endSec,
       distanceKm: distKm,
-      pctPaceMin: Math.round(pctMin),
-      pctPaceMax: Math.round(pctMax),
+      pctPaceMin: roundedMin,
+      pctPaceMax: roundedMax,
       paceMinFormatted: formatPaceShort(paceFastSec),
       paceMaxFormatted: formatPaceShort(paceSlowSec),
       paceMidSecPerKm: paceMidSec,
+      paceFastSecPerKm: hasPaceTarget ? paceFastSec : undefined,
+      paceSlowSecPerKm: hasPaceTarget ? paceSlowSec : undefined,
+      hasPaceTarget,
       zone,
       color,
     };
 
     const item: WorkoutInstructionItem = {
       text: stepText,
-      durationLabel: formatDurationCompact(dur),
-      pctRangeLabel:
-        Math.round(pctMin) === Math.round(pctMax)
-          ? `${Math.round(pctMin)}%`
-          : `${Math.round(pctMin)}-${Math.round(pctMax)}%`,
-      paceRangeLabel: `${formatPaceShort(paceFastSec)}-${formatPaceSecPerKm(paceSlowSec)}`,
+      durationLabel: durLabel,
+      pctRangeLabel: hasPaceTarget || hasHrTarget || hasPowerTarget ? pctRangeLabel : '',
+      paceRangeLabel,
+      paceFastSecPerKm: hasPaceTarget ? paceFastSec : undefined,
+      paceSlowSecPerKm: hasPaceTarget ? paceSlowSec : undefined,
+      hasPaceTarget,
       distanceLabel: distKm > 0 ? `${distKm}km` : '—',
       zone,
     };
@@ -443,6 +559,8 @@ function parseWorkoutDocSteps(
     const pct = Math.max(65, defaultIntensityPct || 75);
     const zone = inferZoneFromPct(pct);
     const paceSec = Math.round(thresholdSecPerKm / (pct / 100));
+    const fallbackFast = Math.max(120, paceSec - 5);
+    const fallbackSlow = paceSec + 5;
     flatBlocks.push({
       id: 'step-fallback-0',
       label: workoutName,
@@ -452,9 +570,12 @@ function parseWorkoutDocSteps(
       distanceKm: Number(((dur / paceSec) || 0).toFixed(1)),
       pctPaceMin: Math.max(60, pct - 3),
       pctPaceMax: Math.min(110, pct + 3),
-      paceMinFormatted: formatPaceShort(paceSec - 5),
-      paceMaxFormatted: formatPaceShort(paceSec + 5),
+      paceMinFormatted: formatPaceShort(fallbackFast),
+      paceMaxFormatted: formatPaceShort(fallbackSlow),
       paceMidSecPerKm: paceSec,
+      paceFastSecPerKm: fallbackFast,
+      paceSlowSecPerKm: fallbackSlow,
+      hasPaceTarget: true,
       zone,
       color: zoneColor(zone),
     });
@@ -466,6 +587,9 @@ function parseWorkoutDocSteps(
           durationLabel: formatDurationCompact(dur),
           pctRangeLabel: `${Math.round(pct)}%`,
           paceRangeLabel: formatPaceSecPerKm(paceSec),
+          paceFastSecPerKm: paceSec,
+          paceSlowSecPerKm: paceSec,
+          hasPaceTarget: true,
           distanceLabel: '—',
           zone,
         },
@@ -496,6 +620,110 @@ function parseWorkoutDocSteps(
   );
 
   return { steps: flatBlocks, instructionGroups, zoneDistribution };
+}
+
+const NAMED_NOTE_COLORS: Record<string, string> = {
+  red: '#ef4444',
+  orange: '#f97316',
+  amber: '#f59e0b',
+  yellow: '#eab308',
+  green: '#22c55e',
+  teal: '#14b8a6',
+  cyan: '#06b6d4',
+  blue: '#3b82f6',
+  indigo: '#6366f1',
+  purple: '#a855f7',
+  pink: '#ec4899',
+  gray: '#64748b',
+  grey: '#64748b',
+};
+
+export function normalizeNoteColor(rawColor: unknown): string {
+  if (typeof rawColor !== 'string') return '#f97316';
+  const trimmed = rawColor.trim();
+  if (!trimmed) return '#f97316';
+  const lower = trimmed.toLowerCase();
+  if (NAMED_NOTE_COLORS[lower]) return NAMED_NOTE_COLORS[lower];
+  const hexCandidate = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (/^[0-9a-fA-F]{6}$/.test(hexCandidate)) {
+    return `#${hexCandidate.toLowerCase()}`;
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(hexCandidate)) {
+    const expanded = hexCandidate
+      .split('')
+      .map((c) => `${c}${c}`)
+      .join('');
+    return `#${expanded.toLowerCase()}`;
+  }
+  return '#f97316';
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const normalized = normalizeNoteColor(hex).slice(1);
+  const r = parseInt(normalized.slice(0, 2), 16);
+  const g = parseInt(normalized.slice(2, 4), 16);
+  const b = parseInt(normalized.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/**
+ * Intervals.icu follows RFC 5545 exclusive midnight `end_date_local` for all-day notes
+ * (e.g. a 1-day note on 2026-12-14 has end_date_local "2026-12-15T00:00:00").
+ */
+function parseNoteInclusiveEndDate(startDate: string, endDateLocal: unknown): string {
+  if (typeof endDateLocal !== 'string' || !endDateLocal.trim()) return startDate;
+  const trimmed = endDateLocal.trim();
+  const endRaw = trimmed.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw) || endRaw <= startDate) {
+    return startDate;
+  }
+  const timePart = trimmed.slice(11, 19);
+  const isExclusiveMidnight = trimmed.length <= 10 || timePart === '00:00:00';
+  if (isExclusiveMidnight) {
+    const d = new Date(`${endRaw}T12:00:00`);
+    if (!Number.isNaN(d.getTime())) {
+      d.setDate(d.getDate() - 1);
+      const prevIso = toLocalIsoDate(d);
+      return prevIso >= startDate ? prevIso : startDate;
+    }
+  }
+  return endRaw;
+}
+
+function extractNoteAvailability(ev: Record<string, unknown>): NoteAvailability | undefined {
+  if (ev.not_available === true || ev.unavailable === true) return 'unavailable';
+  const raw = String(
+    ev.availability || ev.plan_availability || ev.training_availability || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (!raw) return undefined;
+  if (raw.includes('unavail') || raw === 'none') return 'unavailable';
+  if (raw.includes('limit')) return 'limited';
+  if (raw.includes('avail')) return 'available';
+  return undefined;
+}
+
+function extractSafeNoteAttachments(ev: Record<string, unknown>): CalendarNoteAttachment[] | undefined {
+  if (!Array.isArray(ev.attachments) || ev.attachments.length === 0) return undefined;
+  const safeList: CalendarNoteAttachment[] = [];
+  for (const item of ev.attachments) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawUrl = typeof obj.url === 'string' ? obj.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 2048) continue;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.hostname) {
+        const cleanUrl = `https://${parsed.host}${parsed.pathname}${parsed.search}`;
+        const label = String(obj.name || obj.filename || 'Attachment').trim() || 'Attachment';
+        safeList.push({ name: label, url: cleanUrl });
+      }
+    } catch {
+      // ignore invalid attachment URLs
+    }
+  }
+  return safeList.length > 0 ? safeList : undefined;
 }
 
 /**
@@ -533,10 +761,15 @@ export function buildWeekForOffset(
       isToday: iso === todayIso,
       completedActivities: [],
       scheduledWorkouts: [],
+      notes: [],
     };
     days.push(calDay);
     dayMap.set(iso, calDay);
   }
+
+  const weekStartIso = toLocalIsoDate(monday);
+  const weekEndIso = toLocalIsoDate(sunday);
+  const weekNotes: CalendarNote[] = [];
 
   const thresholdSecPerKm = extractIntervalsThresholdPaceSecPerKm(payload);
   const thresholdFormatted = formatPaceSecPerKm(thresholdSecPerKm);
@@ -544,7 +777,44 @@ export function buildWeekForOffset(
   if (Array.isArray(payload.events)) {
     for (const ev of payload.events) {
       const category = String(ev.category || 'WORKOUT').toUpperCase();
-      if (category === 'NOTE' || category === 'HOLIDAY' || category === 'SICK') continue;
+      if (category === 'NOTE') {
+        const startDateLocal = String(ev.start_date_local || '');
+        const startDate = startDateLocal.slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) continue;
+        const endDate = parseNoteInclusiveEndDate(startDate, ev.end_date_local);
+        const forWeek = Boolean(ev.for_week);
+
+        // Quick overlap check with this Monday–Sunday week
+        if (endDate < weekStartIso || startDate > weekEndIso) continue;
+
+        const name = String(ev.name || '').trim() || 'Note';
+        const note: CalendarNote = {
+          id: `note-${ev.id || `${startDate}-${name}`}`,
+          date: startDate,
+          endDate,
+          forWeek,
+          name,
+          description: String(ev.description || '').trim(),
+          color: normalizeNoteColor(ev.color),
+          availability: extractNoteAvailability(ev),
+          hideFromFitnessChart: Boolean(ev.not_on_fitness_chart),
+          showOnFitnessLine: Boolean(ev.show_as_note || ev.show_on_ctl_line),
+          attachments: extractSafeNoteAttachments(ev),
+        };
+
+        if (forWeek) {
+          weekNotes.push(note);
+        } else {
+          for (const calDay of days) {
+            if (calDay.date >= startDate && calDay.date <= endDate) {
+              calDay.notes.push(note);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (category === 'HOLIDAY' || category === 'SICK') continue;
 
       const sport = normalizeSport(String(ev.type || 'Run'));
       if (!sport) continue;
@@ -555,6 +825,9 @@ export function buildWeekForOffset(
       if (!targetDay) continue;
 
       const workoutDoc = (ev.workout_doc || {}) as Record<string, unknown>;
+      const eventTpMs = Number(workoutDoc.threshold_pace || ev.threshold_pace || 0);
+      const eventThresholdSecPerKm =
+        eventTpMs > 0 ? Math.round(1000 / eventTpMs) : thresholdSecPerKm;
       const durationSec = Number(ev.moving_time || workoutDoc.duration || 2700);
       const distMeters = Number(ev.distance || workoutDoc.distance || 0);
       const distanceKm = distMeters > 0 ? Number((distMeters / 1000).toFixed(1)) : undefined;
@@ -565,7 +838,7 @@ export function buildWeekForOffset(
 
       const { steps, instructionGroups, zoneDistribution } = parseWorkoutDocSteps(
         rawSteps,
-        thresholdSecPerKm,
+        eventThresholdSecPerKm,
         durationSec,
         intensity,
         name
@@ -582,6 +855,7 @@ export function buildWeekForOffset(
         distanceKm,
         load,
         intensityPct: Math.round(intensity),
+        thresholdPaceSecPerKm: sport === 'Run' ? eventThresholdSecPerKm : undefined,
         complianceStatus: ev.paired_activity_id ? 'completed' : 'upcoming',
         coachNotes: String(ev.description || ''),
         instructionGroups,
@@ -834,6 +1108,7 @@ export function buildWeekForOffset(
     runLoadPct: runLoadPlanned > 0 ? Math.round((runLoadActual / runLoadPlanned) * 100) : 0,
     otherSportsSummary: [],
     zoneFocusLabel: 'Real Intervals.icu Sync',
+    weekNotes,
     days,
   };
 }

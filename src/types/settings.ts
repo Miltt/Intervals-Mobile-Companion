@@ -5,6 +5,7 @@ export type AuthMethod = 'oauth2' | 'server_env';
 export type UnitSystem = 'metric' | 'imperial';
 export type AppIconStyle = 'default' | 'minimal';
 export type AppIconPalette = 'cyan' | 'indigo' | 'emerald' | 'amber';
+export type WidgetDisplayMode = 'all' | 'planned' | 'completed';
 
 export interface SportOptionMeta {
   sport: SportType;
@@ -101,6 +102,7 @@ const SPORT_FALLBACK_LABELS: Record<string, string> = {
   Mobility: 'Mobility',
   Pilates: 'Pilates',
   Yoga: 'Yoga',
+  Note: 'Notes',
 };
 
 const SPORT_BADGE_COLORS: Record<string, string> = {
@@ -116,6 +118,7 @@ const SPORT_BADGE_COLORS: Record<string, string> = {
   Mobility: '#84cc16',
   Pilates: '#14b8a6',
   Yoga: '#f59e0b',
+  Note: '#f97316',
 };
 
 export function getSportBadgeColor(sport: SportType): string {
@@ -159,6 +162,9 @@ export interface AppSettings {
   wifiOnlySync: boolean;
   morningWorkoutNotification: boolean;
   workoutNotificationTime: string; // e.g. '07:00' (24-hour HH:mm)
+  widgetDisplayMode?: WidgetDisplayMode;
+  widgetShowNotes?: boolean;
+  widgetShowNextUpcoming?: boolean;
 }
 
 export function getSystemDefaultLanguage(): string {
@@ -230,6 +236,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   wifiOnlySync: false,
   morningWorkoutNotification: true,
   workoutNotificationTime: '07:00',
+  widgetDisplayMode: 'all',
+  widgetShowNotes: true,
+  widgetShowNextUpcoming: true,
 };
 
 
