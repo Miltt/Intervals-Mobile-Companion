@@ -1131,8 +1131,8 @@ jobs:
               "android/app/src/main/res/values/widget_strings.xml": (
                   '<?xml version="1.0" encoding="utf-8"?>\n'
                   '<resources>\n'
-                  '    <string name="widget_name">Today\'s Training</string>\n'
-                  '    <string name="widget_description">Shows today\'s planned workouts, completed activities, and Calendar Notes from Intervals Companion.</string>\n'
+                  "    <string name=\"widget_name\">Today\\'s Training</string>\n"
+                  "    <string name=\"widget_description\">Shows today\\'s planned workouts, completed activities, and Calendar Notes from Intervals Companion.</string>\n"
                   '</resources>\n'
               ),
               "android/app/src/main/res/drawable/widget_bg_dark.xml": (
