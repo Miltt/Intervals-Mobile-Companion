@@ -581,9 +581,17 @@ jobs:
                   public boolean isLoggedIn = false;
                   public boolean isLight = false;
                   public String todayIso = "";
+                  public String headerTodayLabel = "Today";
                   public String headerDateLabel = "";
                   public String statusSummary = "";
                   public String emptyMessage = "Rest day — no workouts scheduled";
+                  public String signedOutLabel = "Not signed in";
+                  public String signInPromptLabel = "Open Intervals Companion to sign in";
+                  public String nextUpLabel = "Next up";
+                  public String restDayShortLabel = "Rest day";
+                  public String workoutFallbackLabel = "Workout";
+                  public String plannedShortLabel = "P";
+                  public String noteShortLabel = "N";
                   public List<WidgetRow> rows = new ArrayList<>();
               }
 
@@ -625,6 +633,12 @@ jobs:
                   }
               }
 
+              private static String readLabel(JSONObject labels, String key, String fallback) {
+                  if (labels == null) return fallback;
+                  String val = labels.optString(key, fallback);
+                  return (val == null || val.trim().isEmpty()) ? fallback : val;
+              }
+
               public static ResolvedState resolveForToday(Context context) {
                   ResolvedState state = new ResolvedState();
                   Date now = new Date();
@@ -641,13 +655,33 @@ jobs:
                   String raw = prefs.getString(KEY_SNAPSHOT, "");
                   if (raw == null || raw.trim().isEmpty()) {
                       state.isLoggedIn = false;
-                      state.statusSummary = "Not signed in";
-                      state.emptyMessage = "Open Intervals Companion to sign in";
+                      state.statusSummary = state.signedOutLabel;
+                      state.emptyMessage = state.signInPromptLabel;
                       return state;
                   }
 
                   try {
                       JSONObject root = new JSONObject(raw);
+                      String langTag = root.optString("language", "").trim();
+                      if (!langTag.isEmpty()) {
+                          Locale appLocale = Locale.forLanguageTag(langTag);
+                          if (appLocale != null && !appLocale.getLanguage().isEmpty()) {
+                              dispFmt = new SimpleDateFormat("EEE d MMM", appLocale);
+                              state.headerDateLabel = dispFmt.format(now);
+                          }
+                      }
+
+                      JSONObject labels = root.optJSONObject("labels");
+                      state.headerTodayLabel = readLabel(labels, "today", state.headerTodayLabel);
+                      state.signedOutLabel = readLabel(labels, "signedOut", state.signedOutLabel);
+                      state.signInPromptLabel = readLabel(labels, "signInPrompt", state.signInPromptLabel);
+                      state.nextUpLabel = readLabel(labels, "nextUp", state.nextUpLabel);
+                      state.restDayShortLabel = readLabel(labels, "restDayShort", state.restDayShortLabel);
+                      state.emptyMessage = readLabel(labels, "emptyToday", state.emptyMessage);
+                      state.workoutFallbackLabel = readLabel(labels, "workoutFallback", state.workoutFallbackLabel);
+                      state.plannedShortLabel = readLabel(labels, "plannedShort", state.plannedShortLabel);
+                      state.noteShortLabel = readLabel(labels, "noteShort", state.noteShortLabel);
+
                       state.isLoggedIn = root.optBoolean("isLoggedIn", false);
                       String themeMode = root.optString("themeMode", "system");
                       if ("light".equalsIgnoreCase(themeMode)) {
@@ -659,8 +693,8 @@ jobs:
                       }
 
                       if (!state.isLoggedIn) {
-                          state.statusSummary = "Not signed in";
-                          state.emptyMessage = "Open Intervals Companion to sign in";
+                          state.statusSummary = state.signedOutLabel;
+                          state.emptyMessage = state.signInPromptLabel;
                           return state;
                       }
 
@@ -689,7 +723,7 @@ jobs:
                                           && end.compareTo(state.todayIso) >= 0
                                           && !seenNoteIds.contains(id)) {
                                       seenNoteIds.add(id);
-                                      state.rows.add(parseRow(wn));
+                                      state.rows.add(parseRow(wn, state.workoutFallbackLabel));
                                       notesCount++;
                                   }
                               }
@@ -706,14 +740,14 @@ jobs:
                                   String type = item.optString("type", "");
                                   String id = item.optString("id", "");
                                   if ("planned".equals(type) && allowPlanned) {
-                                      state.rows.add(parseRow(item));
+                                      state.rows.add(parseRow(item, state.workoutFallbackLabel));
                                       plannedCount++;
                                   } else if ("completed".equals(type) && allowCompleted) {
-                                      state.rows.add(parseRow(item));
+                                      state.rows.add(parseRow(item, state.workoutFallbackLabel));
                                       completedCount++;
                                   } else if ("note".equals(type) && showNotes && !seenNoteIds.contains(id)) {
                                       seenNoteIds.add(id);
-                                      state.rows.add(parseRow(item));
+                                      state.rows.add(parseRow(item, state.workoutFallbackLabel));
                                       notesCount++;
                                   }
                               }
@@ -722,9 +756,9 @@ jobs:
 
                       if (!state.rows.isEmpty()) {
                           List<String> parts = new ArrayList<>();
-                          if (plannedCount > 0) parts.add(plannedCount + "P");
+                          if (plannedCount > 0) parts.add(plannedCount + state.plannedShortLabel);
                           if (completedCount > 0) parts.add(completedCount + "✓");
-                          if (notesCount > 0) parts.add(notesCount + "N");
+                          if (notesCount > 0) parts.add(notesCount + state.noteShortLabel);
                           StringBuilder sb = new StringBuilder();
                           for (int i = 0; i < parts.size(); i++) {
                               if (i > 0) sb.append(" · ");
@@ -754,7 +788,7 @@ jobs:
                                   if (item == null) continue;
                                   String type = item.optString("type", "");
                                   if ("planned".equals(type) || (showNotes && "note".equals(type))) {
-                                      candidates.add(parseRow(item));
+                                      candidates.add(parseRow(item, state.workoutFallbackLabel));
                                       if (candidates.size() >= 3) break;
                                   }
                               }
@@ -766,25 +800,24 @@ jobs:
                                       if (parsedDate != null) futureDisp = dispFmt.format(parsedDate);
                                   } catch (Throwable ignored) {
                                   }
-                                  state.statusSummary = "Next up · " + futureDisp;
+                                  state.statusSummary = state.nextUpLabel + " · " + futureDisp;
                                   return state;
                               }
                           }
                       }
 
-                      state.statusSummary = "Rest day";
-                      state.emptyMessage = "Rest day — no workouts scheduled";
+                      state.statusSummary = state.restDayShortLabel;
                   } catch (Throwable ignored) {
-                      state.statusSummary = "Rest day";
+                      state.statusSummary = state.restDayShortLabel;
                   }
                   return state;
               }
 
-              private static WidgetRow parseRow(JSONObject obj) {
+              private static WidgetRow parseRow(JSONObject obj, String workoutFallback) {
                   WidgetRow r = new WidgetRow();
                   r.id = obj.optString("id", "");
                   r.type = obj.optString("type", "planned");
-                  r.title = obj.optString("title", "Workout");
+                  r.title = obj.optString("title", workoutFallback);
                   r.subtitle = obj.optString("subtitle", "");
                   r.accentColor = obj.optString("accentColor", "#38BDF8");
                   r.badge = obj.optString("badge", "");
@@ -801,6 +834,7 @@ jobs:
                       "setBackgroundResource",
                       state.isLight ? R.drawable.widget_bg_light : R.drawable.widget_bg_dark
                   );
+                  views.setTextViewText(R.id.widget_header_today, state.headerTodayLabel);
                   views.setTextViewText(R.id.widget_header_date, state.headerDateLabel);
                   views.setTextColor(
                       R.id.widget_header_date,

@@ -62,13 +62,26 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
 }) => {
   const tr = (key: string, fallback: string) => (t ? t(key) : fallback);
   const isRun = workout.sport === 'Run';
-  const hasRunStepChart = isRun && workout.steps.length > 0;
+  const hasRunStepChart =
+    isRun && workout.steps.length > 0 && workout.steps.some((s) => s.durationSec > 0);
   const paceUnitSuffix = units === 'imperial' ? 'min/mi' : 'min/km';
-  const paceAxisLabel = units === 'imperial' ? 'Pace/mi' : tr('detail.pace_km', 'Pace/km');
-  const thresholdSecPerKm = workout.thresholdPaceSecPerKm || 240;
+  const thresholdSecPerKm =
+    typeof workout.thresholdPaceSecPerKm === 'number' && workout.thresholdPaceSecPerKm > 0
+      ? workout.thresholdPaceSecPerKm
+      : undefined;
+  const paceAxisLabel = thresholdSecPerKm
+    ? units === 'imperial'
+      ? 'Pace/mi'
+      : tr('detail.pace_km', 'Pace/km')
+    : '% Pace';
   const yAxisPaceTicks = [100, 90, 80, 68].map((pct) =>
-    formatPaceShortForUnits(Math.round(thresholdSecPerKm / (pct / 100)), units)
+    thresholdSecPerKm
+      ? formatPaceShortForUnits(Math.round(thresholdSecPerKm / (pct / 100)), units)
+      : `${pct}%`
   );
+  const hasAnyStepPace =
+    Boolean(thresholdSecPerKm) ||
+    workout.steps.some((s) => Boolean(s.paceFastSecPerKm || s.paceMidSecPerKm));
   const [selectedStep, setSelectedStep] = useState<WorkoutStepBlock | null>(
     workout.steps[0] || null
   );
@@ -114,15 +127,17 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
 
   const totalSec = Math.max(
     workout.durationSec,
-    workout.steps.reduce((acc, s) => Math.max(acc, s.endSec), 0) || 1800
+    workout.steps.reduce((acc, s) => Math.max(acc, s.endSec), 0)
   );
 
-  // Compute time ticks matching Intervals.icu
+  // Compute proportional time ticks cleanly when workout duration is known
   const tickInterval =
-    totalSec === 3900 ? 500 : Math.max(300, Math.round(totalSec / 6 / 60) * 60);
+    totalSec > 0 ? Math.max(300, Math.round(totalSec / 6 / 60) * 60) : 0;
   const timeTicks: number[] = [];
-  for (let tSec = 0; tSec <= totalSec; tSec += tickInterval) {
-    timeTicks.push(tSec);
+  if (totalSec > 0 && tickInterval > 0) {
+    for (let tSec = 0; tSec <= totalSec; tSec += tickInterval) {
+      timeTicks.push(tSec);
+    }
   }
 
   const getStepHeightPct = (step: WorkoutStepBlock): number => {
@@ -200,7 +215,9 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
                 </h2>
                 {isLandscapeChart && (
                   <span className={`text-[11px] font-mono tabular-nums truncate ${labelColor}`}>
-                    · {workout.durationLabel}
+                    {workout.durationLabel && workout.durationLabel !== '—'
+                      ? `· ${workout.durationLabel}`
+                      : ''}
                     {workout.distanceKm ? ` · ${workout.distanceKm} km` : ''}
                     {workout.load ? ` · Load ${workout.load}` : ''}
                     {workout.intensityPct ? ` · ${workout.intensityPct}%` : ''}
@@ -209,7 +226,8 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
               </div>
               {!isLandscapeChart && (
                 <p className={`text-[11px] font-mono tabular-nums ${labelColor}`}>
-                  {weekdayName} · {dayMonthStr} · {workout.startTime || '08:00 AM'}
+                  {weekdayName} · {dayMonthStr}
+                  {workout.startTime ? ` · ${workout.startTime}` : ''}
                 </p>
               )}
             </div>
@@ -292,7 +310,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
               {tr('detail.load', 'Load')}
             </div>
             <div className={`text-xs font-bold ${valueColor}`}>
-              {workout.load ?? '—'}
+              {workout.load ? workout.load : '—'}
             </div>
           </div>
 
@@ -301,7 +319,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
               {tr('detail.intensity', 'Intensity')}
             </div>
             <div className={`text-xs font-bold ${valueColor}`}>
-              {workout.intensityPct !== undefined ? `${workout.intensityPct}%` : '—'}
+              {workout.intensityPct ? `${workout.intensityPct}%` : '—'}
             </div>
           </div>
         </div>
@@ -309,10 +327,13 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
       </div>
 
       {/* Middle Section: Structured Workout Steps + Zone Distribution Bars (Collapsed when Landscape Chart is active on a Run workout) */}
-      {(!isLandscapeChart || !hasRunStepChart) && (
+      {(!isLandscapeChart || !hasRunStepChart) &&
+        (workout.instructionGroups.length > 0 ||
+          Boolean(workout.coachNotes) ||
+          Boolean(workout.zoneDistribution && workout.zoneDistribution.length > 0)) && (
       <div
         className={`p-3.5 space-y-4 ${
-          workout.sport === 'Run' && workout.steps.length > 0
+          hasRunStepChart && totalSec > 0
             ? isLight
               ? 'border-b border-slate-200'
               : 'border-b border-slate-800/60'
@@ -320,7 +341,10 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
         }`}
       >
         {/* Coach Written Workout Structure */}
+        {(workout.instructionGroups.length > 0 || workout.coachNotes) && (
         <div className="space-y-2">
+          {workout.instructionGroups.length > 0 && (
+          <>
           <div className={`text-[11px] font-semibold uppercase tracking-wider font-mono ${labelColor}`}>
             {tr('detail.structure', 'Planned Workout Structure')}
           </div>
@@ -374,10 +398,14 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
               </div>
             ))}
           </div>
+          </>
+          )}
 
           {workout.coachNotes && (
             <div
-              className={`pt-2 text-[11px] leading-relaxed border-t whitespace-pre-line break-words ${
+              className={`${
+                workout.instructionGroups.length > 0 ? 'pt-2 border-t' : ''
+              } text-[11px] leading-relaxed whitespace-pre-line break-words ${
                 isLight
                   ? 'border-slate-200 text-slate-600'
                   : 'border-slate-800/70 text-slate-400'
@@ -390,6 +418,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Zone Time Breakdown (Z1 - Z5 + PI) */}
         {workout.zoneDistribution && workout.zoneDistribution.length > 0 && (
@@ -443,8 +472,8 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
       </div>
       )}
 
-      {/* Planned Pace-Time Chart — Shown ONLY for Running workouts */}
-      {workout.sport === 'Run' && workout.steps.length > 0 && (
+      {/* Planned Pace-Time Chart — Shown ONLY for Running workouts with real step durations */}
+      {hasRunStepChart && totalSec > 0 && (
         <div
           data-chart-area="true"
           className={`px-3.5 pt-3 pb-3.5 ${
@@ -486,7 +515,7 @@ export const PlannedWorkoutDetail: React.FC<PlannedWorkoutDetailProps> = ({
               )}
             </div>
             <span className={`text-[10px] font-mono ${labelColor}`}>
-              {tr('detail.target', 'Target:')} % Pace + {paceUnitSuffix}
+              {tr('detail.target', 'Target:')} % Pace{hasAnyStepPace ? ` + ${paceUnitSuffix}` : ''}
             </span>
           </div>
 

@@ -1132,13 +1132,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           : widgetPreview.rows.length > 0
                           ? [
                               widgetPreview.plannedCount > 0
-                                ? `${widgetPreview.plannedCount}P`
+                                ? `${widgetPreview.plannedCount}${widgetPreviewSnapshot?.labels?.plannedShort || t('widget.count.planned_short')}`
                                 : null,
                               widgetPreview.completedCount > 0
                                 ? `${widgetPreview.completedCount}✓`
                                 : null,
                               widgetPreview.notesCount > 0
-                                ? `${widgetPreview.notesCount}N`
+                                ? `${widgetPreview.notesCount}${widgetPreviewSnapshot?.labels?.noteShort || t('widget.count.note_short')}`
                                 : null,
                             ]
                               .filter(Boolean)

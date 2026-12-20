@@ -612,8 +612,8 @@ export default function App() {
 
   // Build snapshot from whatever training data the app currently has collected for the Android Home Screen Widget
   const widgetSnapshot = useMemo(
-    () => buildWidgetSnapshot(multiWeeksRange, settings),
-    [multiWeeksRange, settings]
+    () => buildWidgetSnapshot(multiWeeksRange, settings, t),
+    [multiWeeksRange, settings, t]
   );
 
   // Push latest snapshot to native Android widget storage whenever synced data or widget/theme/unit settings change
@@ -2274,7 +2274,7 @@ export default function App() {
                     });
                     const totalSec = Math.max(
                       workout.durationSec,
-                      workout.steps.reduce((acc, s) => Math.max(acc, s.endSec), 0) || 1800
+                      workout.steps.reduce((acc, s) => Math.max(acc, s.endSec), 0)
                     );
 
                     const isCardSelected =
@@ -2330,23 +2330,40 @@ export default function App() {
                                 {workout.name}
                               </div>
                               <div className="text-xs text-slate-400 font-mono tabular-nums">
-                                {workout.sport} · {dateLabel} · {workout.startTime || '08:00 AM'}
+                                {workout.sport} · {dateLabel}
+                                {workout.startTime ? ` · ${workout.startTime}` : ''}
                               </div>
                             </div>
                           </div>
 
                           <div className="text-right font-mono tabular-nums shrink-0">
                             <div className="text-sm font-bold">
-                              {formatDist(workout.distanceKm, workout.durationLabel)}
+                              {formatDist(
+                                workout.distanceKm,
+                                workout.durationLabel && workout.durationLabel !== '—'
+                                  ? workout.durationLabel
+                                  : ''
+                              )}
                             </div>
                             <div className="text-xs text-slate-400">
-                              {workout.durationLabel} · Load {workout.load}
+                              {[
+                                workout.durationLabel && workout.durationLabel !== '—'
+                                  ? workout.durationLabel
+                                  : null,
+                                workout.load && workout.load > 0
+                                  ? t('card.load', { load: workout.load })
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </div>
                           </div>
                         </div>
 
-                        {/* Mini Pace-Time Preview Diagram — Shown ONLY for Running workouts */}
-                        {workout.sport === 'Run' && workout.steps.length > 0 && (
+                        {/* Mini Pace-Time Preview Diagram — Shown ONLY for Running workouts with real step durations */}
+                        {workout.sport === 'Run' &&
+                          totalSec > 0 &&
+                          workout.steps.some((s) => s.durationSec > 0) && (
                           <div
                             className={`w-full h-9 rounded-lg px-1 pt-1 flex items-end gap-[1px] overflow-hidden border ${
                               isLight

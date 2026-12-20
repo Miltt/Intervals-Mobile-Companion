@@ -271,8 +271,12 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
         );
         if (totalPoints < 2) return;
 
-        // If the activity object did not include icu_hr_zone_times, compute exact time-in-zone from the full 1s HR stream
+        // If the activity object did not include icu_hr_zone_times, compute exact time-in-zone from the full 1s HR stream only when real athlete HR zones or LTHR exist
+        const hasRealHrConfig =
+          (effectiveHrZones && effectiveHrZones.length >= 5) ||
+          Boolean(effectiveLthr && effectiveLthr > 100);
         if (
+          hasRealHrConfig &&
           (!effectiveZoneTimes || effectiveZoneTimes.every((s) => s === 0)) &&
           hrArr.length >= 2
         ) {
@@ -457,25 +461,30 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
       return remSec > 0 ? `${mins}m${remSec}s` : `${mins}m`;
     };
 
-    const lthr = liveLthrBpm && liveLthrBpm > 100 ? liveLthrBpm : 184;
+    const hasLiveLthr = Boolean(liveLthrBpm && liveLthrBpm > 100);
+    const hasCustomHrZones = Boolean(liveHrZonesBpm && liveHrZonesBpm.length >= 5);
+    if (!hasCustomHrZones && !hasLiveLthr) {
+      return [];
+    }
+
+    const lthr = hasLiveLthr ? liveLthrBpm! : 0;
     const maxHrAthlete =
       liveAthleteMaxHrBpm && liveAthleteMaxHrBpm > lthr
         ? liveAthleteMaxHrBpm
         : Math.round(lthr * 1.07);
 
-    // Use athlete's exact HR zone BPM ceilings from Intervals.icu if available, else standard 7-zone LTHR ceilings
-    const zoneCeilingsBpm: number[] =
-      liveHrZonesBpm && liveHrZonesBpm.length >= 5
-        ? liveHrZonesBpm
-        : [
-            Math.round(lthr * 0.75),
-            Math.round(lthr * 0.826),
-            Math.round(lthr * 0.929),
-            Math.round(lthr * 0.995),
-            Math.round(lthr * 1.022),
-            Math.round(lthr * 1.049),
-            maxHrAthlete,
-          ];
+    // Use athlete's exact HR zone BPM ceilings from Intervals.icu if available, else derive from real LTHR
+    const zoneCeilingsBpm: number[] = hasCustomHrZones
+      ? liveHrZonesBpm!
+      : [
+          Math.round(lthr * 0.75),
+          Math.round(lthr * 0.826),
+          Math.round(lthr * 0.929),
+          Math.round(lthr * 0.995),
+          Math.round(lthr * 1.022),
+          Math.round(lthr * 1.049),
+          maxHrAthlete,
+        ];
 
     const numZones = Math.min(7, zoneCeilingsBpm.length);
 
@@ -514,25 +523,30 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
     const hasAnyTime = zoneSecArr.some((v) => v > 0);
 
     const meta7 = [
-      { code: 'Z1', name: 'Recovery', defaultPct: '0 - 75%', color: '#0d9488' },
-      { code: 'Z2', name: 'Aerobic', defaultPct: '76% - 83%', color: '#16a34a' },
-      { code: 'Z3', name: 'Tempo', defaultPct: '83% - 93%', color: '#eab308' },
-      { code: 'Z4', name: 'SubThreshold', defaultPct: '93% - 99%', color: '#ea580c' },
-      { code: 'Z5', name: 'SuperThreshold', defaultPct: '100% - 102%', color: '#ef4444' },
-      { code: 'Z6', name: 'Aerobic Capacity', defaultPct: '103% - 105%', color: '#dc2626' },
-      { code: 'Z7', name: 'Anaerobic', defaultPct: '105%+', color: '#a855f7' },
+      { code: 'Z1', name: 'Recovery', color: '#0d9488' },
+      { code: 'Z2', name: 'Aerobic', color: '#16a34a' },
+      { code: 'Z3', name: 'Tempo', color: '#eab308' },
+      { code: 'Z4', name: 'SubThreshold', color: '#ea580c' },
+      { code: 'Z5', name: 'SuperThreshold', color: '#ef4444' },
+      { code: 'Z6', name: 'Aerobic Capacity', color: '#dc2626' },
+      { code: 'Z7', name: 'Anaerobic', color: '#a855f7' },
     ];
 
     const rawRows = meta7.slice(0, numZones).map((m, idx) => {
       const lowBpm = idx === 0 ? 0 : zoneCeilingsBpm[idx - 1] + 1;
       const highBpm = zoneCeilingsBpm[idx];
       const bpmRange = `${lowBpm} - ${highBpm}`;
+      const pctRange = hasLiveLthr
+        ? idx === numZones - 1 && highBpm >= Math.round(lthr * 1.05)
+          ? `${Math.round((lowBpm / lthr) * 100)}%+`
+          : `${Math.round((lowBpm / lthr) * 100)} - ${Math.round((highBpm / lthr) * 100)}%`
+        : '';
       const sec = hasAnyTime ? zoneSecArr[idx] || 0 : 0;
       const pctNum = hasAnyTime ? (sec / totalSec) * 100 : 0;
       return {
         code: m.code,
         name: m.name,
-        pctRange: m.defaultPct,
+        pctRange,
         bpmRange,
         durationLabel: formatZoneDuration(sec),
         pctNum,
@@ -1370,47 +1384,62 @@ export const CompletedActivityDetail: React.FC<CompletedActivityDetailProps> = (
             )}
           </div>
 
-          <div className="space-y-1.5 font-mono tabular-nums text-[11px]">
-            {hrZoneRows.map((row) => (
-              <div
-                key={row.code}
-                className="grid grid-cols-12 items-center gap-2 py-1"
-              >
-                <div className="col-span-5 sm:col-span-4 flex items-center justify-between gap-1.5 min-w-0">
-                  <div className="truncate">
-                    <span className={`font-bold mr-1.5 ${valueColor}`}>{row.code}</span>
-                    <span className={`font-sans ${subValueColor}`}>{row.name}</span>
+          {hrZoneRows.length === 0 ? (
+            <div
+              className={`rounded-lg border px-3 py-4 text-center text-[11px] ${
+                isLight
+                  ? 'bg-slate-50 border-slate-200 text-slate-500'
+                  : 'bg-[#12151e] border-slate-800/80 text-slate-400'
+              }`}
+            >
+              No heart rate zone data available from Intervals.icu for this activity.
+            </div>
+          ) : (
+            <div className="space-y-1.5 font-mono tabular-nums text-[11px]">
+              {hrZoneRows.map((row) => (
+                <div
+                  key={row.code}
+                  className="grid grid-cols-12 items-center gap-2 py-1"
+                >
+                  <div className="col-span-5 sm:col-span-4 flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="truncate">
+                      <span className={`font-bold mr-1.5 ${valueColor}`}>{row.code}</span>
+                      <span className={`font-sans ${subValueColor}`}>{row.name}</span>
+                    </div>
+                    <span className={`text-[10px] shrink-0 ${labelColor}`}>
+                      {row.bpmRange}
+                      {row.pctRange ? ` (${row.pctRange})` : ''}
+                    </span>
                   </div>
-                  <span className={`text-[10px] shrink-0 ${labelColor}`}>{row.bpmRange}</span>
-                </div>
 
-                <div className="col-span-4 sm:col-span-5">
-                  <div
-                    className={`w-full h-3.5 rounded-sm overflow-hidden ${
-                      isLight ? 'bg-slate-100' : 'bg-[#1b1f2b]'
-                    }`}
-                  >
+                  <div className="col-span-4 sm:col-span-5">
                     <div
-                      className="h-full rounded-sm transition-all duration-300"
-                      style={{
-                        width: `${row.barWidthPct}%`,
-                        backgroundColor: row.color,
-                      }}
-                    />
+                      className={`w-full h-3.5 rounded-sm overflow-hidden ${
+                        isLight ? 'bg-slate-100' : 'bg-[#1b1f2b]'
+                      }`}
+                    >
+                      <div
+                        className="h-full rounded-sm transition-all duration-300"
+                        style={{
+                          width: `${row.barWidthPct}%`,
+                          backgroundColor: row.color,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="col-span-3 flex items-center justify-end gap-2 text-right">
+                    <span className={`text-[10px] ${subValueColor}`}>
+                      {row.durationLabel}
+                    </span>
+                    <span className={`w-11 font-semibold ${valueColor}`}>
+                      {row.pctFormatted}
+                    </span>
                   </div>
                 </div>
-
-                <div className="col-span-3 flex items-center justify-end gap-2 text-right">
-                  <span className={`text-[10px] ${subValueColor}`}>
-                    {row.durationLabel}
-                  </span>
-                  <span className={`w-11 font-semibold ${valueColor}`}>
-                    {row.pctFormatted}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

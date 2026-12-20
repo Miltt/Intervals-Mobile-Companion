@@ -393,7 +393,7 @@ export async function syncIntervalsDirect(
   const [athleteRes, eventsRes, activitiesRes] = await Promise.all([
     fetchWithTimeout(`${INTERVALS_BASE_URL}/athlete/0`, { headers }),
     fetchWithTimeout(
-      `${INTERVALS_BASE_URL}/athlete/0/events?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}`,
+      `${INTERVALS_BASE_URL}/athlete/0/events?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}&resolve=true`,
       { headers }
     ),
     fetchWithTimeout(

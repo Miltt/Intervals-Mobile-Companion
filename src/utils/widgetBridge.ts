@@ -16,9 +16,25 @@ export interface WidgetWeekNoteItem extends WidgetRowItem {
   endDate: string; // YYYY-MM-DD inclusive
 }
 
+export interface WidgetSnapshotLabels {
+  today: string;
+  signedOut: string;
+  signInPrompt: string;
+  nextUp: string;
+  restDayShort: string;
+  emptyToday: string;
+  workoutFallback: string;
+  plannedShort: string;
+  noteShort: string;
+}
+
+export type WidgetTranslator = (key: string, params?: Record<string, string | number>) => string;
+
 export interface WidgetSnapshotPayload {
   version: number;
   updatedAt: string;
+  language: string;
+  labels: WidgetSnapshotLabels;
   themeMode: ThemeMode;
   displayMode: WidgetDisplayMode;
   showNotes: boolean;
@@ -99,12 +115,16 @@ function formatDistanceMetricOrImperial(km: number | undefined, units: UnitSyste
   return `${km} km`;
 }
 
-function buildPlannedRow(w: PlannedWorkout, units: UnitSystem): WidgetRowItem {
+function buildPlannedRow(
+  w: PlannedWorkout,
+  units: UnitSystem,
+  tr: (key: string, fallback: string, params?: Record<string, string | number>) => string
+): WidgetRowItem {
   const parts: string[] = [];
-  if (w.durationLabel) parts.push(w.durationLabel);
+  if (w.durationLabel && w.durationLabel !== '—') parts.push(w.durationLabel);
   const dist = formatDistanceMetricOrImperial(w.distanceKm, units);
   if (dist) parts.push(dist);
-  if (w.load && w.load > 0) parts.push(`Load ${w.load}`);
+  if (w.load && w.load > 0) parts.push(tr('card.load', `Load ${w.load}`, { load: w.load }));
   if (w.intensityPct && w.intensityPct > 0) parts.push(`${w.intensityPct}%`);
 
   const accentColor =
@@ -123,17 +143,21 @@ function buildPlannedRow(w: PlannedWorkout, units: UnitSystem): WidgetRowItem {
     title: w.name,
     subtitle: parts.join(' · ') || w.sport,
     accentColor,
-    badge: 'Planned',
+    badge: tr('widget.badge.planned', 'Planned'),
   };
 }
 
-function buildCompletedRow(a: CompletedActivity, units: UnitSystem): WidgetRowItem {
+function buildCompletedRow(
+  a: CompletedActivity,
+  units: UnitSystem,
+  tr: (key: string, fallback: string, params?: Record<string, string | number>) => string
+): WidgetRowItem {
   const parts: string[] = [];
-  if (a.movingTimeLabel) parts.push(a.movingTimeLabel);
+  if (a.movingTimeLabel && a.movingTimeLabel !== '—') parts.push(a.movingTimeLabel);
   const dist = formatDistanceMetricOrImperial(a.distanceKm, units);
   if (dist) parts.push(dist);
   if (a.avgHr && a.avgHr > 0) parts.push(`${a.avgHr} bpm`);
-  if (a.load && a.load > 0) parts.push(`Load ${a.load}`);
+  if (a.load && a.load > 0) parts.push(tr('card.load', `Load ${a.load}`, { load: a.load }));
 
   return {
     id: a.id,
@@ -142,11 +166,15 @@ function buildCompletedRow(a: CompletedActivity, units: UnitSystem): WidgetRowIt
     title: a.name,
     subtitle: parts.join(' · ') || a.sport,
     accentColor: '#10b981',
-    badge: 'Done ✓',
+    badge: tr('widget.badge.done', 'Done ✓'),
   };
 }
 
-function buildNoteRow(n: CalendarNote, isWeekNote: boolean): WidgetRowItem {
+function buildNoteRow(
+  n: CalendarNote,
+  isWeekNote: boolean,
+  tr: (key: string, fallback: string, params?: Record<string, string | number>) => string
+): WidgetRowItem {
   const firstLine = (n.description || '')
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -154,12 +182,12 @@ function buildNoteRow(n: CalendarNote, isWeekNote: boolean): WidgetRowItem {
   const subtitle =
     firstLine ||
     (n.availability === 'unavailable'
-      ? 'Unavailable'
+      ? tr('widget.note.unavailable', 'Unavailable')
       : n.availability === 'limited'
-      ? 'Limited availability'
+      ? tr('widget.note.limited', 'Limited availability')
       : isWeekNote
-      ? 'Week Note'
-      : 'Calendar Note');
+      ? tr('widget.note.week', 'Week Note')
+      : tr('widget.note.calendar', 'Calendar Note'));
 
   return {
     id: n.id,
@@ -168,7 +196,7 @@ function buildNoteRow(n: CalendarNote, isWeekNote: boolean): WidgetRowItem {
     title: n.name,
     subtitle: subtitle.length > 90 ? `${subtitle.slice(0, 87)}...` : subtitle,
     accentColor: normalizeNoteColor(n.color),
-    badge: isWeekNote ? 'Week' : 'Note',
+    badge: isWeekNote ? tr('widget.badge.week', 'Week') : tr('widget.badge.note', 'Note'),
   };
 }
 
@@ -177,8 +205,14 @@ function buildNoteRow(n: CalendarNote, isWeekNote: boolean): WidgetRowItem {
  */
 export function buildWidgetSnapshot(
   weeks: WeekSummary[],
-  settings: AppSettings
+  settings: AppSettings,
+  t?: WidgetTranslator
 ): WidgetSnapshotPayload {
+  const tr = (key: string, fallback: string, params?: Record<string, string | number>): string => {
+    if (!t) return fallback;
+    const translated = t(key, params);
+    return translated && translated !== key ? translated : fallback;
+  };
   const days: Record<string, WidgetRowItem[]> = {};
   const weekNotesMap = new Map<string, WidgetWeekNoteItem>();
   const units = settings.units || 'metric';
@@ -187,7 +221,7 @@ export function buildWidgetSnapshot(
     for (const wn of week.weekNotes || []) {
       if (!weekNotesMap.has(wn.id)) {
         weekNotesMap.set(wn.id, {
-          ...buildNoteRow(wn, true),
+          ...buildNoteRow(wn, true, tr),
           endDate: wn.endDate || wn.date,
         });
       }
@@ -201,7 +235,7 @@ export function buildWidgetSnapshot(
         const key = `planned:${w.id}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
-          existing.push(buildPlannedRow(w, units));
+          existing.push(buildPlannedRow(w, units, tr));
         }
       }
 
@@ -209,7 +243,7 @@ export function buildWidgetSnapshot(
         const key = `completed:${a.id}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
-          existing.push(buildCompletedRow(a, units));
+          existing.push(buildCompletedRow(a, units, tr));
         }
       }
 
@@ -217,7 +251,7 @@ export function buildWidgetSnapshot(
         const key = `note:${n.id}`;
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
-          existing.push(buildNoteRow(n, false));
+          existing.push(buildNoteRow(n, false, tr));
         }
       }
 
@@ -228,8 +262,20 @@ export function buildWidgetSnapshot(
   }
 
   return {
-    version: 1,
+    version: 2,
     updatedAt: new Date().toISOString(),
+    language: settings.language || 'en',
+    labels: {
+      today: tr('calendar.today', 'Today'),
+      signedOut: tr('widget.preview.signed_out_sub', 'Not signed in'),
+      signInPrompt: tr('widget.preview.sign_in_prompt', 'Open Intervals Companion to sign in'),
+      nextUp: tr('widget.preview.next_up', 'Next up'),
+      restDayShort: tr('widget.preview.rest_day_short', 'Rest day'),
+      emptyToday: tr('widget.preview.empty_today', 'Rest day — no workouts scheduled'),
+      workoutFallback: tr('widget.label.workout', 'Workout'),
+      plannedShort: tr('widget.count.planned_short', 'P'),
+      noteShort: tr('widget.count.note_short', 'N'),
+    },
     themeMode: settings.themeMode || 'system',
     displayMode: settings.widgetDisplayMode || 'all',
     showNotes: settings.widgetShowNotes ?? true,

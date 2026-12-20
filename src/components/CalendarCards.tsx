@@ -212,8 +212,10 @@ export const PlannedWorkoutCard: React.FC<PlannedCardProps> = ({
 
   const totalSec = Math.max(
     workout.durationSec,
-    workout.steps.reduce((acc, s) => Math.max(acc, s.endSec), 0) || 1800
+    workout.steps.reduce((acc, s) => Math.max(acc, s.endSec), 0)
   );
+  const hasMiniStepChart =
+    isRun && totalSec > 0 && workout.steps.some((s) => s.durationSec > 0);
 
   return (
     <button
@@ -239,7 +241,9 @@ export const PlannedWorkoutCard: React.FC<PlannedCardProps> = ({
       >
         <div className="flex items-center gap-1.5">
           <SportMiniIcon sport={workout.sport} isLight={isLight} />
-          <span>{workout.durationLabel}</span>
+          {workout.durationLabel && workout.durationLabel !== '—' && (
+            <span>{workout.durationLabel}</span>
+          )}
         </div>
         {workout.distanceKm !== undefined && workout.distanceKm > 0 && (
           <span>{workout.distanceKm} km</span>
@@ -258,8 +262,8 @@ export const PlannedWorkoutCard: React.FC<PlannedCardProps> = ({
           </div>
         )}
 
-        {/* Mini Pace Step Preview Diagram (Shown only for Running workouts) */}
-        {isRun && workout.steps.length > 0 && (
+        {/* Mini Pace Step Preview Diagram (Shown only for Running workouts with real step durations) */}
+        {hasMiniStepChart && (
           <div
             className={`w-full h-7 rounded-xs px-0.5 pt-1 flex items-end gap-[1px] overflow-hidden border ${
               isLight

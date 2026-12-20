@@ -37,8 +37,8 @@ export function classifyHrToZone(
     }
     return zones[Math.min(hrZonesBpm.length - 1, zones.length - 1)];
   }
-  const lthr = lthrBpm && lthrBpm > 100 ? lthrBpm : 175;
-  const pct = (hr / lthr) * 100;
+  if (!lthrBpm || lthrBpm <= 100) return 'Z1';
+  const pct = (hr / lthrBpm) * 100;
   if (pct > 105) return 'Z7';
   if (pct >= 103) return 'Z6';
   if (pct >= 100) return 'Z5';
@@ -299,7 +299,17 @@ function zoneColor(zone: TrainingZone): string {
   }
 }
 
-function inferZoneFromPct(pct: number): TrainingZone {
+function inferZoneFromPct(pct: number, customPaceZones?: number[]): TrainingZone {
+  if (Array.isArray(customPaceZones) && customPaceZones.length >= 4) {
+    const zones: TrainingZone[] = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'];
+    for (let i = 0; i < customPaceZones.length && i < zones.length; i++) {
+      const bound = Number(customPaceZones[i]);
+      if (Number.isFinite(bound) && bound > 0 && pct <= bound) {
+        return zones[i];
+      }
+    }
+    return zones[Math.min(customPaceZones.length - 1, zones.length - 1)];
+  }
   if (pct >= 103) return 'Z5';
   if (pct >= 94) return 'Z4';
   if (pct >= 86) return 'Z3';
@@ -307,7 +317,51 @@ function inferZoneFromPct(pct: number): TrainingZone {
   return 'Z1';
 }
 
-export function extractIntervalsThresholdPaceSecPerKm(payload: LiveIntervalsPayload): number {
+function parseWorkoutDocZoneTimes(rawZoneTimes: unknown): ZoneAllocation[] {
+  if (!Array.isArray(rawZoneTimes) || rawZoneTimes.length === 0) return [];
+  const zoneOrder: TrainingZone[] = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7'];
+  const entries: Array<{ zone: TrainingZone; secs: number }> = [];
+
+  for (let i = 0; i < rawZoneTimes.length && i < zoneOrder.length; i++) {
+    const raw = rawZoneTimes[i];
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      entries.push({ zone: zoneOrder[i], secs: Math.max(0, Math.round(raw)) });
+    } else if (raw && typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      const rawId = String(obj.id || obj.zone || '').toUpperCase();
+      const matchedZone = zoneOrder.includes(rawId as TrainingZone)
+        ? (rawId as TrainingZone)
+        : zoneOrder[i];
+      const secs = Math.max(0, Math.round(Number(obj.secs ?? obj.time ?? obj.value ?? 0)));
+      entries.push({ zone: matchedZone, secs });
+    }
+  }
+
+  const totalSec = entries.reduce((acc, e) => acc + e.secs, 0);
+  if (totalSec <= 0) return [];
+
+  return entries
+    .filter((e, idx) => idx < 5 || e.secs > 0)
+    .map((e) => ({
+      zone: e.zone,
+      durationSec: e.secs,
+      durationLabel: formatDurationCompact(e.secs),
+      percentage: Math.round((e.secs / totalSec) * 100),
+      color: zoneColor(e.zone),
+    }));
+}
+
+function extractPaceZoneBounds(rawPaceZones: unknown): number[] | undefined {
+  if (!Array.isArray(rawPaceZones) || rawPaceZones.length < 4) return undefined;
+  const nums = rawPaceZones
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  return nums.length >= 4 ? nums : undefined;
+}
+
+export function extractIntervalsThresholdPaceSecPerKm(
+  payload: LiveIntervalsPayload
+): number | undefined {
   const sportSettings = payload.athlete?.sportSettings;
   if (Array.isArray(sportSettings)) {
     for (const s of sportSettings) {
@@ -322,6 +376,7 @@ export function extractIntervalsThresholdPaceSecPerKm(payload: LiveIntervalsPayl
 
   if (Array.isArray(payload.events)) {
     for (const ev of payload.events) {
+      if (normalizeSport(String(ev.type || '')) !== 'Run') continue;
       const doc = ev.workout_doc as Record<string, unknown> | undefined;
       const tpMs = Number(doc?.threshold_pace || ev.threshold_pace || 0);
       if (tpMs > 0) {
@@ -332,6 +387,7 @@ export function extractIntervalsThresholdPaceSecPerKm(payload: LiveIntervalsPayl
 
   if (Array.isArray(payload.activities)) {
     for (const act of payload.activities) {
+      if (normalizeSport(String(act.type || '')) !== 'Run') continue;
       const tpMs = Number(act.icu_threshold_pace || 0);
       if (tpMs > 0) {
         return Math.round(1000 / tpMs);
@@ -339,15 +395,15 @@ export function extractIntervalsThresholdPaceSecPerKm(payload: LiveIntervalsPayl
     }
   }
 
-  return 240; // 4:00/km fallback if athlete has not configured threshold pace in Intervals.icu
+  return undefined;
 }
 
 function parseWorkoutDocSteps(
   rawSteps: unknown[],
-  thresholdSecPerKm: number,
-  defaultDurationSec: number,
+  thresholdSecPerKm: number | undefined,
   defaultIntensityPct: number,
-  workoutName: string
+  customPaceZones?: number[],
+  resolvedZoneTimes?: unknown
 ): {
   steps: WorkoutStepBlock[];
   instructionGroups: WorkoutInstructionGroup[];
@@ -357,13 +413,20 @@ function parseWorkoutDocSteps(
   const instructionGroups: WorkoutInstructionGroup[] = [];
   let cursorSec = 0;
 
+  const hasThresholdPace = typeof thresholdSecPerKm === 'number' && thresholdSecPerKm > 0;
+
   const createStepItem = (
     rawStep: Record<string, unknown>,
     idxLabel: string
   ): { block: WorkoutStepBlock; item: WorkoutInstructionItem } => {
     const dur = Math.max(30, Number(rawStep.duration || rawStep.moving_time || 300));
     const distMeters = Number(rawStep.distance || 0);
-    const distKm = distMeters > 0 ? Number((distMeters / 1000).toFixed(2)) : Number(((dur / thresholdSecPerKm) * 0.85).toFixed(2));
+    const distKm =
+      distMeters > 0
+        ? Number((distMeters / 1000).toFixed(2))
+        : hasThresholdPace
+        ? Number(((dur / thresholdSecPerKm) * 0.85).toFixed(2))
+        : 0;
 
     // Extract target intensity from Intervals.icu pace / _pace / power / hr objects
     const paceObj = rawStep.pace as Record<string, unknown> | undefined;
@@ -404,7 +467,7 @@ function parseWorkoutDocSteps(
         const s2 = resSpeedEnd > 0.5 ? resSpeedEnd : resSpeedStart;
         paceFastSec = Math.round(1000 / Math.max(s1, s2));
         paceSlowSec = Math.round(1000 / Math.min(s1, s2));
-      } else {
+      } else if (hasThresholdPace) {
         paceFastSec = Math.round(thresholdSecPerKm / (Math.max(40, pctMax) / 100));
         paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(40, pctMin) / 100));
       }
@@ -427,9 +490,15 @@ function parseWorkoutDocSteps(
       const slowMs = Math.min(s1, s2);
       paceFastSec = Math.round(1000 / fastMs);
       paceSlowSec = Math.round(1000 / slowMs);
-      const thresholdMs = 1000 / thresholdSecPerKm;
-      pctMin = Math.round((slowMs / thresholdMs) * 100);
-      pctMax = Math.round((fastMs / thresholdMs) * 100);
+      if (hasThresholdPace) {
+        const thresholdMs = 1000 / thresholdSecPerKm;
+        pctMin = Math.round((slowMs / thresholdMs) * 100);
+        pctMax = Math.round((fastMs / thresholdMs) * 100);
+      } else {
+        const fallbackPct = Math.max(60, defaultIntensityPct || 75);
+        pctMin = fallbackPct;
+        pctMax = fallbackPct;
+      }
     } else if (hasPowerTarget || hasHrTarget) {
       const targetObj = hasPowerTarget ? powerObj : hrObj;
       pctMin = Number(targetObj?.start || targetObj?.value || 0);
@@ -437,29 +506,35 @@ function parseWorkoutDocSteps(
       if (pctMax <= 0) pctMax = pctMin;
       if (pctMin <= 0) pctMin = pctMax;
       if (pctMin > pctMax) [pctMin, pctMax] = [pctMax, pctMin];
-      paceFastSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMax) / 100));
-      paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMin) / 100));
+      if (hasThresholdPace) {
+        paceFastSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMax) / 100));
+        paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMin) / 100));
+      }
     } else {
       // Unspecified target (e.g., easy recovery / walk break)
       const isWarmupOrCooldown = Boolean(rawStep.warmup || rawStep.cooldown);
       const basePct = isWarmupOrCooldown ? 70 : Math.min(68, defaultIntensityPct || 65);
       pctMin = Math.max(55, basePct - 2);
       pctMax = Math.min(115, basePct + 2);
-      paceFastSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMax) / 100));
-      paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMin) / 100));
+      if (hasThresholdPace) {
+        paceFastSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMax) / 100));
+        paceSlowSec = Math.round(thresholdSecPerKm / (Math.max(50, pctMin) / 100));
+      }
     }
 
     const avgPct = (pctMin + pctMax) / 2;
-    const zone = inferZoneFromPct(avgPct);
+    const zone = inferZoneFromPct(avgPct, customPaceZones);
     const color = zoneColor(zone);
-    const paceMidSec = Math.round((paceFastSec + paceSlowSec) / 2);
+    const hasComputedPace = paceFastSec > 0 && paceSlowSec > 0;
+    const hasDisplayPace = hasPaceTarget && hasComputedPace;
+    const paceMidSec = hasComputedPace ? Math.round((paceFastSec + paceSlowSec) / 2) : 0;
 
     const roundedMin = Math.round(pctMin);
     const roundedMax = Math.round(pctMax);
     const pctRangeLabel =
       roundedMin === roundedMax ? `${roundedMin}%` : `${roundedMin}–${roundedMax}%`;
 
-    const paceRangeLabel = hasPaceTarget
+    const paceRangeLabel = hasDisplayPace
       ? formatPaceRangeForUnits(paceFastSec, paceSlowSec, 'metric')
       : '';
 
@@ -495,12 +570,12 @@ function parseWorkoutDocSteps(
       distanceKm: distKm,
       pctPaceMin: roundedMin,
       pctPaceMax: roundedMax,
-      paceMinFormatted: formatPaceShort(paceFastSec),
-      paceMaxFormatted: formatPaceShort(paceSlowSec),
+      paceMinFormatted: hasComputedPace ? formatPaceShort(paceFastSec) : '',
+      paceMaxFormatted: hasComputedPace ? formatPaceShort(paceSlowSec) : '',
       paceMidSecPerKm: paceMidSec,
-      paceFastSecPerKm: hasPaceTarget ? paceFastSec : undefined,
-      paceSlowSecPerKm: hasPaceTarget ? paceSlowSec : undefined,
-      hasPaceTarget,
+      paceFastSecPerKm: hasDisplayPace ? paceFastSec : undefined,
+      paceSlowSecPerKm: hasDisplayPace ? paceSlowSec : undefined,
+      hasPaceTarget: hasDisplayPace,
       zone,
       color,
     };
@@ -510,9 +585,9 @@ function parseWorkoutDocSteps(
       durationLabel: durLabel,
       pctRangeLabel: hasPaceTarget || hasHrTarget || hasPowerTarget ? pctRangeLabel : '',
       paceRangeLabel,
-      paceFastSecPerKm: hasPaceTarget ? paceFastSec : undefined,
-      paceSlowSecPerKm: hasPaceTarget ? paceSlowSec : undefined,
-      hasPaceTarget,
+      paceFastSecPerKm: hasDisplayPace ? paceFastSec : undefined,
+      paceSlowSecPerKm: hasDisplayPace ? paceSlowSec : undefined,
+      hasPaceTarget: hasDisplayPace,
       distanceLabel: distKm > 0 ? `${distKm}km` : '—',
       zone,
     };
@@ -554,47 +629,15 @@ function parseWorkoutDocSteps(
     }
   });
 
+  // Prefer Intervals.icu's server-resolved zoneTimes when available
+  const resolvedZones = parseWorkoutDocZoneTimes(resolvedZoneTimes);
+  if (resolvedZones.length > 0) {
+    return { steps: flatBlocks, instructionGroups, zoneDistribution: resolvedZones };
+  }
+
+  // Only compute step-based zone bars when real structured steps exist
   if (flatBlocks.length === 0) {
-    const dur = Math.max(600, defaultDurationSec);
-    const pct = Math.max(65, defaultIntensityPct || 75);
-    const zone = inferZoneFromPct(pct);
-    const paceSec = Math.round(thresholdSecPerKm / (pct / 100));
-    const fallbackFast = Math.max(120, paceSec - 5);
-    const fallbackSlow = paceSec + 5;
-    flatBlocks.push({
-      id: 'step-fallback-0',
-      label: workoutName,
-      durationSec: dur,
-      startSec: 0,
-      endSec: dur,
-      distanceKm: Number(((dur / paceSec) || 0).toFixed(1)),
-      pctPaceMin: Math.max(60, pct - 3),
-      pctPaceMax: Math.min(110, pct + 3),
-      paceMinFormatted: formatPaceShort(fallbackFast),
-      paceMaxFormatted: formatPaceShort(fallbackSlow),
-      paceMidSecPerKm: paceSec,
-      paceFastSecPerKm: fallbackFast,
-      paceSlowSecPerKm: fallbackSlow,
-      hasPaceTarget: true,
-      zone,
-      color: zoneColor(zone),
-    });
-    instructionGroups.push({
-      id: 'grp-fallback-0',
-      items: [
-        {
-          text: workoutName,
-          durationLabel: formatDurationCompact(dur),
-          pctRangeLabel: `${Math.round(pct)}%`,
-          paceRangeLabel: formatPaceSecPerKm(paceSec),
-          paceFastSecPerKm: paceSec,
-          paceSlowSecPerKm: paceSec,
-          hasPaceTarget: true,
-          distanceLabel: '—',
-          zone,
-        },
-      ],
-    });
+    return { steps: flatBlocks, instructionGroups, zoneDistribution: [] };
   }
 
   const totalSec = Math.max(
@@ -772,7 +815,7 @@ export function buildWeekForOffset(
   const weekNotes: CalendarNote[] = [];
 
   const thresholdSecPerKm = extractIntervalsThresholdPaceSecPerKm(payload);
-  const thresholdFormatted = formatPaceSecPerKm(thresholdSecPerKm);
+  const thresholdFormatted = thresholdSecPerKm ? formatPaceSecPerKm(thresholdSecPerKm) : undefined;
 
   if (Array.isArray(payload.events)) {
     for (const ev of payload.events) {
@@ -827,22 +870,29 @@ export function buildWeekForOffset(
       const workoutDoc = (ev.workout_doc || {}) as Record<string, unknown>;
       const eventTpMs = Number(workoutDoc.threshold_pace || ev.threshold_pace || 0);
       const eventThresholdSecPerKm =
-        eventTpMs > 0 ? Math.round(1000 / eventTpMs) : thresholdSecPerKm;
-      const durationSec = Number(ev.moving_time || workoutDoc.duration || 2700);
+        eventTpMs > 0
+          ? Math.round(1000 / eventTpMs)
+          : sport === 'Run'
+          ? thresholdSecPerKm
+          : undefined;
+      const rawDurationSec = Number(ev.moving_time || workoutDoc.duration || 0);
       const distMeters = Number(ev.distance || workoutDoc.distance || 0);
       const distanceKm = distMeters > 0 ? Number((distMeters / 1000).toFixed(1)) : undefined;
       const load = Number(ev.icu_training_load || workoutDoc.icu_training_load || 0);
-      const intensity = Number(ev.icu_intensity || workoutDoc.icu_intensity || 75);
+      const rawIntensity = Number(ev.icu_intensity || workoutDoc.icu_intensity || 0);
       const name = String(ev.name || `Scheduled ${sport}`);
       const rawSteps = Array.isArray(workoutDoc.steps) ? workoutDoc.steps : [];
+      const customPaceZones = extractPaceZoneBounds(workoutDoc.pace_zones);
 
       const { steps, instructionGroups, zoneDistribution } = parseWorkoutDocSteps(
         rawSteps,
         eventThresholdSecPerKm,
-        durationSec,
-        intensity,
-        name
+        rawIntensity,
+        customPaceZones,
+        workoutDoc.zoneTimes
       );
+      const stepsTotalSec = steps.reduce((acc, s) => acc + s.durationSec, 0);
+      const durationSec = rawDurationSec > 0 ? rawDurationSec : stepsTotalSec;
 
       const planned: PlannedWorkout = {
         id: `ev-${ev.id || `${dateKey}-${name}`}`,
@@ -851,11 +901,12 @@ export function buildWeekForOffset(
         name,
         sport,
         durationSec,
-        durationLabel: formatDurationCompact(durationSec),
+        durationLabel: durationSec > 0 ? formatDurationCompact(durationSec) : '—',
         distanceKm,
-        load,
-        intensityPct: Math.round(intensity),
-        thresholdPaceSecPerKm: sport === 'Run' ? eventThresholdSecPerKm : undefined,
+        load: load > 0 ? load : undefined,
+        intensityPct: rawIntensity > 0 ? Math.round(rawIntensity) : undefined,
+        thresholdPaceSecPerKm:
+          sport === 'Run' && eventThresholdSecPerKm ? eventThresholdSecPerKm : undefined,
         complianceStatus: ev.paired_activity_id ? 'completed' : 'upcoming',
         coachNotes: String(ev.description || ''),
         instructionGroups,
